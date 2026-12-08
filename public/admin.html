@@ -281,6 +281,18 @@
     .as-entry.as-you { margin-left: 12%; background: color-mix(in srgb, var(--primary) 6%, var(--card-bg)); }
     .as-who { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
     .as-by { font-weight: 400; margin-left: 6px; }
+    /* Automatic backups (AUTO_BACKUP_CHANGES Part 1) */
+    .bak-every { display: flex; gap: 8px; }
+    .bak-every input { flex: 1 1 0; min-width: 0; }
+    .bak-every select { flex: 0 0 auto; width: auto; }
+    #bak-status p { margin: 0 0 6px 0; }
+    .bak-bad { color: #b91c1c; font-weight: 600; }
+    #bak-files .prov-table td:last-child { white-space: nowrap; text-align: right; }
+    #bak-files .prov-copy-btn + .prov-copy-btn { margin-left: 6px; }
+    /* Restore a backup (AUTO_BACKUP_CHANGES Part 3) */
+    #rst-result p { margin: 0 0 6px 0; }
+    #rst-result ul { margin: 4px 0 10px 0; padding-left: 20px; }
+    .rst-ok { color: #047857; font-weight: 600; }
     .as-model-row { margin-top: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
     .as-model-row label { font-size: 13px; font-weight: 600; color: var(--text); }
     #as-model { padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); color: var(--text); font: inherit; font-size: 14px; max-width: 100%; }
@@ -534,6 +546,75 @@
               </tbody>
             </table>
           </div>
+        </div>
+
+        <div class="section" id="bak-section">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <h2 style="margin: 0;">Automatic backups</h2>
+            <button class="prov-copy-btn" onclick="loadBackups()">Refresh</button>
+          </div>
+          <p class="prov-hint">
+            The server makes the same file as <strong>Back up</strong> by itself, on the schedule set here, and keeps
+            it in a folder on its own disk. Beyond the number kept, the oldest file is deleted. The first backup is
+            made within a minute of switching this on. Nothing in the database is changed.
+            The saved backups are listed below: <strong>Download</strong> puts a copy on this computer — the only
+            copy that does not depend on the server's disk — <strong>Restore…</strong> checks one for
+            "Restore a backup" below, which brings it back into an empty database only — and <strong>Delete</strong>
+            removes one from the server.
+            <strong>The files hold every password hash and every connection of every workspace: the folder is as
+            sensitive as the database.</strong>
+          </p>
+          <label class="prov-check" style="margin-bottom: 16px;"><input type="checkbox" id="bak-on" /> Make backups automatically</label>
+          <div class="prov-grid">
+            <div class="input-group">
+              <label for="bak-every">Every</label>
+              <div class="bak-every">
+                <input type="number" id="bak-every" min="1" max="365" step="1" inputmode="numeric" />
+                <select id="bak-unit" aria-label="Days or weeks"><option value="days">days</option><option value="weeks">weeks</option></select>
+              </div>
+            </div>
+            <div class="input-group">
+              <label for="bak-at">At (the server's clock)</label>
+              <input type="time" id="bak-at" />
+            </div>
+            <div class="input-group">
+              <label for="bak-keep">Keep the last</label>
+              <input type="number" id="bak-keep" min="1" max="365" step="1" inputmode="numeric" />
+            </div>
+          </div>
+          <button class="btn btn-primary" id="bak-save" onclick="saveBackupSettings(this)">Save</button>
+          <div id="bak-error" style="margin-top: 14px"></div>
+          <div id="bak-status" style="margin-top: 14px"><p class="prov-hint">Loading…</p></div>
+          <h3 style="margin: 22px 0 4px 0; font-size: 15px;">Saved backups</h3>
+          <div id="bak-files"></div>
+        </div>
+
+        <div class="section" id="rst-section">
+          <h2 style="margin: 0 0 4px 0;">Restore a backup</h2>
+          <p class="prov-hint">
+            Brings a whole backup back into an <strong>empty</strong> database — for example after moving to a new
+            one: every workspace, every user and everything they made, as it was when the backup was made.
+            <strong>A restore only fills an empty database: where there is a workspace, a user or anything of
+            anybody's work it refuses, and nothing is ever replaced.</strong> The backup is a file from this
+            computer, chosen here — or one that is kept on this server: <strong>Restore…</strong> beside it under
+            "Saved backups" above. Either way it is checked first: the check only reads the file and this database
+            and says what a restore would do. Not restored, because it is not
+            in a backup: uploaded files, the server's <code>.env</code> — the connections of the integrations open
+            only with the same <code>SESSION_SECRET</code> — and who was logged in.
+          </p>
+          <p class="prov-hint">
+            <strong>After a restore this CRM carries on what was waiting in the backup:</strong> workflows send
+            their next emails, fonio makes the calls that were queued, the Engine is told what was still to tell.
+            If the CRM the backup came from is still running, both would do it. Switch that one off first — or start
+            this one with <code>JOURNEY_WORKER=0</code>, <code>FONIO_WORKER=0</code> and
+            <code>ENGINE_RETRY_WORKER=0</code> in its <code>.env</code> until it is the one that should carry on.
+          </p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:12px">
+            <input type="file" id="rst-file" accept=".gz,.tgz,application/gzip" onchange="restoreChanged()" />
+            <button class="btn btn-primary" id="rst-check" onclick="checkRestoreFile()">Check the file</button>
+          </div>
+          <div id="rst-result" style="margin-top:14px"></div>
+          <div id="rst-actions" style="margin-top:14px"></div>
         </div>
 
         <div class="section" id="imp-section">
@@ -1514,6 +1595,7 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
         document.getElementById(`tabbtn-${t}`).classList.toggle('active', t === name);
       }
       if (name === 'provisioning') loadProvisionList();
+      if (name === 'provisioning') loadBackups();
       if (name === 'tutorial' || name === 'engine') fillTutorialHost();
       if (name === 'monitor') loadEngineMonitor();
       if (name === 'crm') loadCrmLog();
@@ -1908,6 +1990,264 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
         btn.disabled = false;
         btn.textContent = was;
       }
+    }
+
+    /* ══════════════════════════════════════════════════════════════════════
+       AUTOMATIC BACKUPS (AUTO_BACKUP_CHANGES Part 1, 2026-12-08;
+       routes/admin-backups.js, utils/backup-schedule.js). The form holds the
+       schedule; the lines under it say what happened and what comes next —
+       all in the SERVER'S clock, the one the time of day is set on. While a
+       backup is due or being made the lines are read again every 15 seconds
+       (as long as this tab is open), so the first one shows up by itself.
+       Part 2: "Saved backups" lists the files in the server's folder, newest
+       first; Download saves one on this computer, Delete removes one from the
+       server (after a question). Part 4: "Restore…" has one checked for
+       "Restore a backup" (below) — it restores nothing by itself.
+       ══════════════════════════════════════════════════════════════════════ */
+    let backupWatch = null;
+    async function loadBackups(fill = true) {
+      try {
+        const res = await fetch(`${API_BASE}/backups`);
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.settings) throw new Error((data && data.error) || 'The automatic backups could not be loaded.');
+        showBackups(data, fill);
+      } catch (e) {
+        document.getElementById('bak-status').innerHTML = `<p class="prov-hint bak-bad">${esc(e.message)}</p>`;
+      }
+    }
+    // fill: also put the saved schedule into the form — not while it is only being watched (someone may be typing).
+    function showBackups(info, fill) {
+      if (fill) fillBackupForm(info.settings);
+      document.getElementById('bak-status').innerHTML = backupStatusHtml(info);
+      document.getElementById('bak-files').innerHTML = backupFilesHtml(info);
+      clearTimeout(backupWatch);
+      backupWatch = null;
+      const waiting = info.worker && (info.running || (info.settings.on && info.next && info.next.overdue));
+      const open = !document.getElementById('tab-provisioning').classList.contains('hidden');
+      if (waiting && open) backupWatch = setTimeout(() => loadBackups(false), 15000);
+    }
+    function fillBackupForm(s) {
+      document.getElementById('bak-on').checked = s.on === true;
+      document.getElementById('bak-every').value = s.every;
+      document.getElementById('bak-unit').value = s.unit;
+      document.getElementById('bak-at').value = s.at;
+      document.getElementById('bak-keep').value = s.keep;
+    }
+    // What the form says, each value of its own kind: the server refuses anything else and says which field.
+    function backupForm() {
+      return {
+        on: document.getElementById('bak-on').checked,
+        every: Number(document.getElementById('bak-every').value),
+        unit: document.getElementById('bak-unit').value,
+        at: String(document.getElementById('bak-at').value).slice(0, 5),
+        keep: Number(document.getElementById('bak-keep').value),
+      };
+    }
+    function backupSize(bytes) {
+      const n = Number(bytes);
+      if (!Number.isFinite(n) || n < 0) return '—';
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    function backupStatusHtml(info) {
+      const s = info.settings, lines = [];
+      const line = text => lines.push(`<p class="prov-hint">${text}</p>`);
+      const bad = text => lines.push(`<p class="prov-hint bak-bad">${text}</p>`);
+      const count = n => esc(Number(n).toLocaleString('en-US'));
+      if (!info.worker) bad('This server does not make automatic backups: BACKUP_WORKER=0 is set in its <code>.env</code>.');
+      if (info.failed) {
+        bad(`The last attempt failed (${esc(info.failed.clock || 'time unknown')}): ${esc(info.failed.error)}`
+          + (s.on && info.worker && info.failed.retry_clock ? ` It is tried again at ${esc(info.failed.retry_clock)}.` : ''));
+      }
+      if (info.last) {
+        const elsewhere = info.last.host && info.last.host !== info.server.host
+          ? ` — saved on another machine (${esc(info.last.host)}) that runs against this database: the file is in that machine's folder`
+          : info.last.here === false ? ' — that file is no longer in the folder' : '';
+        line(`<strong>Last backup:</strong> ${esc(info.last.clock)} — ${esc(info.last.file)}, ${esc(backupSize(info.last.bytes))}, ${count(info.last.tables)} tables, ${count(info.last.rows)} rows${elsewhere}.`);
+      } else {
+        line('No automatic backup has been made yet.');
+      }
+      if (info.prune_error) bad(`The older backups could not be deleted: ${esc(info.prune_error)}`);
+      if (info.running) line('<strong>A backup is being made right now.</strong>');
+      else if (!s.on) line('Automatic backups are off.');
+      else if (info.worker && info.next) line(`<strong>Next backup:</strong> ${info.next.overdue ? 'within a minute' : esc(info.next.clock)}.`);
+      if (info.folder.error) bad(`The folder could not be read: ${esc(info.folder.error)} (<code>${esc(info.folder.path)}</code>)`);
+      else line(`Kept on this server: ${count(info.folder.kept)} of ${count(s.keep)} (${esc(backupSize(info.folder.bytes))}) in <code>${esc(info.folder.path)}</code>.`);
+      line(`Times are the server's clock: it is now ${esc(info.server.clock)} there (${esc(info.server.zone)}). A file's name carries its time in UTC.`);
+      return lines.join('');
+    }
+    // The files in the server's folder, newest first. A file's name travels in data-name, never inside a handler.
+    function backupFilesHtml(info) {
+      const folder = info.folder || {}, files = Array.isArray(folder.files) ? folder.files : [];
+      if (folder.error) return '<p class="prov-hint">The list is not available while the folder cannot be read.</p>';
+      if (!files.length) return '<p class="prov-hint">No backup is kept on this server yet.</p>';
+      return `<div class="prov-table-wrap"><table class="prov-table">
+        <thead><tr><th>Saved (the server's clock)</th><th>File</th><th>Size</th><th></th></tr></thead>
+        <tbody>${files.map(f => `<tr>
+          <td>${esc(f.clock)}</td><td>${esc(f.name)}</td><td>${esc(backupSize(f.bytes))}</td>
+          <td><button class="prov-copy-btn" data-name="${esc(f.name)}" onclick="downloadBackupFile(this)">Download</button><button class="prov-copy-btn" data-name="${esc(f.name)}" onclick="checkSavedBackup(this)">Restore…</button><button class="prov-copy-btn" data-name="${esc(f.name)}" onclick="deleteBackupFile(this)">Delete</button></td>
+        </tr>`).join('')}</tbody></table></div>`;
+    }
+    async function downloadBackupFile(btn) {
+      const name = btn.dataset.name, was = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Downloading…';
+      try {
+        const res = await fetch(`${API_BASE}/backups/files/${encodeURIComponent(name)}`);
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'The backup could not be downloaded.');
+        showMessage(`The backup was downloaded: ${await saveDownload(res, name)}`, 'success');
+      } catch (e) {
+        showMessage(e.message, 'error');
+        loadBackups(false);   // it may be gone: the list says what is there now
+      } finally {
+        btn.disabled = false;
+        btn.textContent = was;
+      }
+    }
+    async function deleteBackupFile(btn) {
+      const name = btn.dataset.name;
+      if (!confirm(`Delete this backup from the server?\n\n${name}\n\nIt cannot be brought back. A copy that was downloaded before stays where it is.`)) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/backups/files/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || data.success !== true) throw new Error((data && data.error) || 'The backup could not be deleted.');
+        showMessage(`The backup was deleted: ${name}`, 'success');
+      } catch (e) {
+        btn.disabled = false;
+        showMessage(e.message, 'error');
+      }
+      loadBackups(false);   // the list as it is now — also after a refusal: the file may have been gone already
+    }
+    async function saveBackupSettings(btn) {
+      const error = document.getElementById('bak-error');
+      error.innerHTML = '';
+      btn.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/backups/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(backupForm()) });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.settings) throw new Error((data && data.error) || 'The settings could not be saved.');
+        showBackups(data, true);
+        showMessage(data.settings.on ? 'Automatic backups are on.' : 'Automatic backups are off.', 'success');
+      } catch (e) {
+        error.innerHTML = `<div class="message error">${esc(e.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    /* ══════════════════════════════════════════════════════════════════════
+       RESTORE A BACKUP (AUTO_BACKUP_CHANGES Part 3, 2026-12-08;
+       routes/admin-backups.js, utils/database-restore.js). A whole backup
+       back into an EMPTY database. The file is sent as it is: first to the
+       check, which writes nothing and says what a restore would do; then,
+       after a question, once more to the restore. A choice of another file
+       forgets the check: what is restored is always what was just checked.
+       Part 4: the backup can also be one that is kept on the server —
+       "Restore…" in the list of saved backups. Then only its name is sent;
+       the server reads the file from its own folder. Everything else is the
+       same: the check first, the question, then the restore. One source at a
+       time — the last one asked for is the one the page speaks about.
+       ══════════════════════════════════════════════════════════════════════ */
+    let restoreReady = null;   // { source, made, tables, rows } once a check found nothing in the way
+    let restoreAsked = 0;      // counts the checks: only the answer to the last one asked is shown
+    function restoreChosen() {
+      const input = document.getElementById('rst-file');
+      return (input && input.files && input.files[0]) || null;
+    }
+    function restoreChanged() {
+      restoreReady = null;
+      restoreAsked++;   // a check that is still under way was of the file before: its answer is not this file's
+      document.getElementById('rst-result').innerHTML = '';
+      drawRestoreActions();
+    }
+    function restoreSay(text) {
+      document.getElementById('rst-result').innerHTML = `<div class="message error">${esc(text)}</div>`;
+    }
+    function drawRestoreActions() {
+      document.getElementById('rst-actions').innerHTML = restoreReady
+        ? '<button class="btn btn-primary" id="rst-go" onclick="restoreCheckedFile()">Restore this backup</button>' : '';
+    }
+    // "2026-12-08T01:00:00.000Z" → "2026-12-08 01:00 UTC": the moment the backup was made, as the file says it.
+    function restoreMoment(iso) {
+      return /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(String(iso)) ? `${String(iso).slice(0, 10)} ${String(iso).slice(11, 16)} UTC` : 'an unknown time';
+    }
+    function restoreList(items, cls) {
+      return `<ul${cls ? ` class="${cls}"` : ''}>${items.map(text => `<li>${esc(text)}</li>`).join('')}</ul>`;
+    }
+    // The request for a source — { file } from this computer, or { saved } the name of a backup on the server.
+    function restoreRequest(source, step) {
+      return source.saved
+        ? fetch(`${API_BASE}/backups/files/${encodeURIComponent(source.saved)}/${step}`, { method: 'POST' })
+        : fetch(`${API_BASE}/${step}`, { method: 'POST', headers: { 'Content-Type': 'application/gzip' }, body: source.file });
+    }
+    function renderRestoreCheck(data, source = {}) {
+      const f = data.file || {}, count = n => esc(Number(n).toLocaleString('en-US'));
+      const blockers = Array.isArray(data.blockers) ? data.blockers : [], notes = Array.isArray(data.notes) ? data.notes : [];
+      const from = [f.database ? `database "${f.database}"` : '', f.postgres ? `Postgres ${f.postgres}` : ''].filter(Boolean).join(', ');
+      const what = source.saved ? `The saved backup ${esc(source.saved)}, made` : 'A backup made';
+      return `<p class="prov-hint"><strong>${what} ${esc(restoreMoment(f.created_at))}</strong>: ${count(f.tables)} tables, ${count(f.rows)} rows${from ? ` (${esc(from)})` : ''}. The file is whole.</p>`
+        + (blockers.length
+          ? `<p class="prov-hint bak-bad">It cannot be restored into this database:</p>${restoreList(blockers, 'bak-bad')}`
+          : '<p class="prov-hint rst-ok">This database is empty: the backup can be restored.</p>')
+        + (notes.length ? restoreList(notes, 'prov-hint') : '');
+    }
+    function checkRestoreFile() {
+      const file = restoreChosen();
+      if (!file) { restoreChanged(); return restoreSay('Choose the backup file (.tar.gz) first.'); }
+      return checkRestore({ file }, document.getElementById('rst-check'));
+    }
+    // "Restore…" beside a saved backup: that one is checked, and what the check says stands in "Restore a backup".
+    function checkSavedBackup(btn) {
+      const input = document.getElementById('rst-file');
+      if (input) input.value = '';   // one source at a time: a file chosen before is no longer the one in question
+      document.getElementById('rst-section').scrollIntoView({ block: 'nearest' });
+      return checkRestore({ saved: btn.dataset.name }, btn);
+    }
+    async function checkRestore(source, btn) {
+      restoreReady = null; drawRestoreActions();
+      const asked = ++restoreAsked;
+      btn.disabled = true;
+      document.getElementById('rst-result').innerHTML = `<div class="loading">Checking ${source.saved ? esc(source.saved) : 'the file'}…</div>`;
+      let data;
+      try { data = await (await restoreRequest(source, 'restore/check')).json(); }
+      catch (e) { data = { error: 'The server could not be reached, or it did not answer the check.' }; }
+      btn.disabled = false;
+      if (asked !== restoreAsked) return;   // something else was asked for meanwhile: this answer is not about it
+      if (!data || data.error || !data.file || !Array.isArray(data.blockers)) {
+        if (source.saved) loadBackups(false);   // it may be gone: the list says what is there now
+        return restoreSay((data && data.error) || 'That did not work.');
+      }
+      document.getElementById('rst-result').innerHTML = renderRestoreCheck(data, source);
+      if (data.can_restore === true && data.blockers.length === 0) restoreReady = { source, made: restoreMoment(data.file.created_at), tables: Number(data.file.tables), rows: Number(data.file.rows) };
+      drawRestoreActions();
+    }
+    // "Restore this backup": the file that was checked is sent once more — or, for a saved one, its name. Asked once
+    // before; offered once per check.
+    async function restoreCheckedFile() {
+      const ready = restoreReady;
+      if (!ready) return;
+      if (!confirm(`Restore this backup into the database?\n\n${ready.source.saved ? `${ready.source.saved} — kept on this server.\n` : ''}Made ${ready.made}: ${ready.tables.toLocaleString('en-US')} tables, ${ready.rows.toLocaleString('en-US')} rows.\n\nThe database is empty; afterwards it holds everything of the backup. This CRM then carries on the workflows, calls and Engine messages that were waiting in it — if the CRM the backup came from is still running, switch that one off first.`)) return;
+      restoreReady = null; drawRestoreActions();
+      document.getElementById('rst-result').innerHTML = '<div class="loading">Restoring… this can take a moment. Do not close this page.</div>';
+      let data;
+      try { data = await (await restoreRequest(ready.source, 'restore')).json(); }
+      catch (e) { data = { error: 'The server could not be reached, or it did not answer. Whether the restore went through shows in the list of workspaces above — look there before trying again.' }; }
+      // The restore has the last word: a check that was asked for while it ran looked at the database as it was
+      // before — its answer is not shown, and what it offered is taken back.
+      restoreAsked++; restoreReady = null; drawRestoreActions();
+      if (data && data.restored) {
+        document.getElementById('rst-result').innerHTML = `<p class="prov-hint rst-ok">Restored: ${esc(Number(data.restored.tables).toLocaleString('en-US'))} tables, ${esc(Number(data.restored.rows).toLocaleString('en-US'))} rows, as they were ${esc(restoreMoment(data.restored.created_at))}.</p>`
+          + '<p class="prov-hint">Everyone logs in again with the password they had. <strong>Restart the CRM server once before anybody works in it</strong>, so that nothing it remembers from before the restore stays.</p>';
+        showMessage('The backup was restored.', 'success');
+      } else if (data && Array.isArray(data.blockers) && data.blockers.length) {
+        document.getElementById('rst-result').innerHTML = `<p class="prov-hint bak-bad">${esc(data.error || 'It cannot be restored into this database.')}</p>${restoreList(data.blockers, 'bak-bad')}`;
+      } else {
+        restoreSay((data && data.error) || 'That did not work.');
+      }
+      loadProvisionList();   // the workspaces that are here now — also after a refusal
+      loadBackups();
     }
 
     /* ══════════════════════════════════════════════════════════════════════

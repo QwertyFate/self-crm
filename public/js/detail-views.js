@@ -717,7 +717,8 @@ async function openDealForm(opts = {}) {
     const res = editing ? await api.put(`/api/deals/${editing.id}`, payload) : await api.post('/api/deals', payload);
     if (res?.error) { ui.toast(res.error); return; }
     m.close();
-    if (!editing) currentPipelineId = payload.pipeline_id;
+    // a new deal makes its pipeline the board's — not while the board shows every pipeline: the deal appears in its own there
+    if (!editing && !(typeof dealsBoardShowsAll === 'function' && dealsBoardShowsAll())) currentPipelineId = payload.pipeline_id;
     if (typeof loadDeals === 'function' && document.getElementById('page-deals')?.classList.contains('active')) await loadDeals();
     ui.toast(editing ? t('dv_deal_updated') : t('dv_deal_created'), editing ? {} : { action: { label: t('tk_open'), onClick: () => openDealDetail(res.id) } });
     opts.onSave && opts.onSave(res);

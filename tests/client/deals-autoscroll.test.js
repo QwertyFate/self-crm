@@ -4,6 +4,10 @@
 // does it), so deals.js drives it: a capturing dragover on the document records the
 // pointer, a requestAnimationFrame loop scrolls #deals-board sideways and the card list
 // under the pointer up/down. Verified statically and in a sandbox — repo rule, no browser.
+//
+// DEALS_BOARD_CHANGES Part 1 (2026-12-08): with "All pipelines" on the board (one board per pipeline, under
+// each other) it is not the board that scrolls sideways but the row of columns of the dragged card's own
+// pipeline — dealSideScroller() names what scrolls; the last describe is about that.
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const { read, sliceFn, loadFns } = require('../helpers/client-fn');
@@ -21,7 +25,9 @@ describe('deals.js: the drag handlers arm and disarm the autoscroll loop', () =>
     const start = sliceFn(deals, 'dealAutoScrollStart', 'deals.js');
     assert.match(start, /document\.addEventListener\('dragover', dealAutoScrollMove, true\)/);
     assert.match(start, /getElementById\('deals-board'\)/);
-    assert.match(start, /board\.scrollLeft \+= dx/);
+    assert.match(start, /const side = dealSideScroller\(board, s\.y\);/);
+    assert.match(start, /side\.scrollLeft \+= dx/);
+    assert.match(sliceFn(deals, 'dealSideScroller', 'deals.js'), /if \(!board\.classList\.contains\('stacked'\)\) return board;/, 'one pipeline: the board itself');
     assert.match(start, /closest\('\.col-board \.col-cards'\)/);
     assert.match(start, /cards\.scrollTop \+= dy/);
     assert.match(sliceFn(deals, 'dealAutoScrollStop', 'deals.js'), /removeEventListener\('dragover', dealAutoScrollMove, true\)/);
@@ -51,13 +57,20 @@ describe('deals.js: dealEdgeScrollDelta (sandbox)', () => {
   });
 });
 
-describe('deals.js: the frame loop (sandbox with a fake document, rAF and clock)', () => {
-  const extra = `
+// The sandbox of the frame loop: a fake document, rAF and clock. The board holds two lanes when it is stacked:
+// pipeline 5's row of columns sits at y 40–300, pipeline 6's at y 340–600; pipeline 7 has no stages (no row).
+const DRAGGABLE = [{ id: 7, pipeline_id: 5 }, { id: 8, pipeline_id: 6 }, { id: 9, pipeline_id: 7 }, { id: 10, pipeline_id: 99 }];
+const extra = `
     const DEAL_AUTOSCROLL = { edge: 72, max: 24 };
     let now = 1000; const Date = { now: () => now };
     const frames = []; const requestAnimationFrame = fn => { frames.push(fn); return frames.length; };
     let cancelled = 0; const cancelAnimationFrame = () => { cancelled++; };
-    const board = { scrollLeft: 100, getBoundingClientRect: () => ({ left: 200, right: 1000, top: 0, bottom: 600 }) };
+    let stacked = false;   // "All pipelines": the board holds one lane per pipeline
+    const row = pid => ({ pid, scrollLeft: 40, getBoundingClientRect: () => pid === 5 ? ({ left: 200, right: 1000, top: 40, bottom: 300 }) : ({ left: 200, right: 1000, top: 340, bottom: 600 }) });
+    const rows = [row(5), row(6)];
+    const lanes = [...rows.map(r => ({ dataset: { pipeline: String(r.pid) }, querySelector: sel => sel === '.lane-cols' ? r : null })), { dataset: { pipeline: '7' }, querySelector: () => null }];
+    const board = { scrollLeft: 100, getBoundingClientRect: () => ({ left: 200, right: 1000, top: 0, bottom: 600 }),
+      classList: { contains: c => stacked && c === 'stacked' }, querySelectorAll: sel => sel === '.lane' && stacked ? lanes : [] };
     const cards = { scrollTop: 50, getBoundingClientRect: () => ({ left: 220, right: 480, top: 120, bottom: 560 }) };
     let under = null;   // what elementFromPoint finds
     const listeners = {};
@@ -65,11 +78,15 @@ describe('deals.js: the frame loop (sandbox with a fake document, rAF and clock)
       addEventListener: (type, fn, cap) => { listeners[type] = { fn, cap }; }, removeEventListener: type => { delete listeners[type]; },
       getElementById: id => id === 'deals-board' ? board : null, elementFromPoint: () => under };
     function __tick() { const fn = frames.shift(); if (fn) fn(); }
+    function __stack(on) { stacked = on; }
+    function __rows() { return [board.scrollLeft, ...rows.map(r => r.scrollLeft)]; }
     function __probe() { return { left: board.scrollLeft, top: cards.scrollTop, listeners: Object.keys(listeners), capture: listeners.dragover?.cap, frames: frames.length, cancelled, running: dealAutoScroll !== null }; }
     function __advance(ms) { now += ms; }
     function __under(el) { under = el ? { closest: sel => sel === '.col-board .col-cards' ? cards : null } : null; }`;
-  const load = () => loadFns('public/js/deals.js', ['dealEdgeScrollDelta', 'dealAutoScrollMove', 'dealAutoScrollStart', 'dealAutoScrollStop'],
-    { state: { dragDealId: 7, dealAutoScroll: null }, extra, expose: ['__tick', '__probe', '__advance', '__under'] });
+const load = (dragged = 7) => loadFns('public/js/deals.js', ['dealEdgeScrollDelta', 'dealSideScroller', 'dealAutoScrollMove', 'dealAutoScrollStart', 'dealAutoScrollStop'],
+  { state: { dragDealId: dragged, dealAutoScroll: null, deals: DRAGGABLE }, extra, expose: ['__tick', '__probe', '__advance', '__under', '__stack', '__rows'] });
+
+describe('deals.js: the frame loop (sandbox with a fake document, rAF and clock)', () => {
 
   test('scrolls the board by the delta for the last pointer position, every frame, while the drag is on', () => {
     const F = load();
@@ -108,5 +125,41 @@ describe('deals.js: the frame loop (sandbox with a fake document, rAF and clock)
     p = F.__probe(); assert.deepEqual([p.listeners, p.running], [[], false]);
     F.__set('dragDealId', 9); F.dealAutoScrollStart(); F.dealAutoScrollStop();
     p = F.__probe(); assert.deepEqual([p.listeners, p.running, p.cancelled], [[], false, 3]);
+  });
+});
+
+describe('deals.js: with every pipeline on the board, the dragged card\'s own row of columns scrolls (sandbox)', () => {
+  const at = (F, x, y) => { F.dealAutoScrollMove({ clientX: x, clientY: y }); F.__tick(); return F.__rows(); };
+
+  test('the row of the card\'s pipeline scrolls sideways; the board and the other pipeline\'s row stay', () => {
+    const F = load(7); F.__stack(true); F.dealAutoScrollStart();
+    assert.deepEqual(at(F, 964, 150), [100, 52, 40], '36 px into the right zone of its own row → +12 there, nowhere else');
+    assert.deepEqual(at(F, 1300, 150), [100, 76, 40], 'past the right edge → +24');
+    assert.deepEqual(at(F, 150, 150), [100, 52, 40], 'left of it → -24');
+    assert.deepEqual(at(F, 600, 150), [100, 52, 40], 'the middle → nothing');
+  });
+  test('only while the pointer is on that row: over another pipeline\'s row, or between the rows, nothing moves', () => {
+    const F = load(7); F.__stack(true); F.dealAutoScrollStart();
+    assert.deepEqual(at(F, 1300, 450), [100, 40, 40], 'the pointer is on pipeline 6\'s row: the card cannot go there, and that row does not move');
+    assert.deepEqual(at(F, 1300, 320), [100, 40, 40], 'between the two rows');
+    assert.deepEqual(at(F, 1300, 20), [100, 40, 40], 'above the first row');
+    assert.deepEqual(at(F, 1300, 40), [100, 64, 40], 'on its top edge counts as on it');
+    assert.deepEqual(at(F, 1300, 300), [100, 88, 40], 'and so does its bottom edge');
+  });
+  test('a card of the second pipeline moves the second row; a pipeline without columns, or one that is not on the board, moves nothing', () => {
+    let F = load(8); F.__stack(true); F.dealAutoScrollStart();
+    assert.deepEqual(at(F, 1300, 450), [100, 40, 64]);
+    assert.deepEqual(at(F, 1300, 150), [100, 40, 64], 'not the first row');
+    for (const dragged of [9, 10, 404]) {
+      F = load(dragged); F.__stack(true); F.dealAutoScrollStart();
+      assert.deepEqual([at(F, 1300, 150), at(F, 1300, 450)], [[100, 40, 40], [100, 40, 40]], String(dragged));
+    }
+  });
+  test('with one pipeline chosen nothing is different: the board scrolls, whatever the height of the pointer', () => {
+    const F = load(7); F.dealAutoScrollStart();
+    assert.deepEqual(at(F, 1300, 150), [124, 40, 40]);
+    assert.deepEqual(at(F, 1300, 5000), [148, 40, 40]);
+    F.__stack(true);
+    assert.deepEqual(at(F, 1300, 150), [148, 64, 40], 'and the moment the board is stacked, the row takes over');
   });
 });

@@ -36,6 +36,16 @@
    see (`skipped` in the answer) instead of rewriting and taking that contact.
    Owners, admins and workspaces without the switch run the statements unchanged.
 
+   ASSIGNING MANY AT ONCE (BULK_EDIT_CHANGES Part 1). POST /bulk/assign gives the
+   contacts the Contacts page has ticked to one member, or to nobody (null), in
+   ONE statement: they all change or, when it fails, none does. The member must
+   be one of this workspace; a contact that is gone, is another workspace's or
+   is one the member may not see is simply not among the changed ones, and the
+   answer says how many were. Nothing else of a contact is touched — the
+   assignee is not master data, so the Engine is not told and akte_version
+   stays — and nobody is notified, exactly as when PUT /:id changes one
+   assignee. The list of ids is bounded by the body limit of express.json().
+
    ENDPOINTS
      GET    /?contact_type=&contact_id=    list (+ assignee, + last activity)
      POST   /import                        bulk upsert, see above
@@ -43,6 +53,7 @@
      POST   /                              409 on a duplicate email
      PUT    /:id · DELETE /:id
      POST   /bulk/delete                   { contactIds: [...] }
+     POST   /bulk/assign                   { contactIds: [...], assigned_to: id | null }
    ═══════════════════════════════════════════════════════════════════════════ */
 
 const express     = require('express');
@@ -53,6 +64,7 @@ const { notify }  = require('../notifications');
 const engine      = require('../utils/engine');
 const { masterDataChanges } = require('../utils/kunde');
 const visibility  = require('../utils/visibility');    // members held to what is assigned to them
+const { isId, idList } = require('../utils/ids');      // what a bulk action may name as an id
 
 router.use(requireAuth);
 
@@ -314,6 +326,31 @@ router.post('/bulk/delete', async (req, res, next) => {
       params
     );
     res.json({ deleted: result.rowCount });
+  } catch (e) { next(e); }
+});
+
+router.post('/bulk/assign', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const ids = idList(body.contactIds);
+    if (!ids) return res.status(400).json({ error: 'contactIds must be a list of contact ids', code: 'ids' });
+    // Who they go to must be SAID: null for nobody, or a member's id. A request without it changes nothing.
+    const to = body.assigned_to;
+    const nobody = to === null;
+    if (!nobody && !isId(to)) {
+      return res.status(400).json({ error: 'assigned_to must be a member of this workspace, or null for nobody', code: 'assignee' });
+    }
+    let member = null;
+    if (!nobody) {
+      ({ rows: [member] } = await pool.query('SELECT id, name FROM users WHERE id=$1 AND workspace_id=$2', [Number(to), req.workspaceId]));
+      if (!member) return res.status(400).json({ error: 'That person is not a member of this workspace.', code: 'assignee' });
+    }
+    const params = [member ? member.id : null, req.workspaceId, ids];
+    const result = await pool.query(
+      `UPDATE contacts SET assigned_to=$1, updated_at=NOW() WHERE workspace_id=$2 AND id = ANY($3::int[])${visibility.contacts(req, params, 'contacts')}`,
+      params
+    );
+    res.json({ updated: result.rowCount, assigned_to: member ? member.id : null, assigned_to_name: member ? member.name : null });
   } catch (e) { next(e); }
 });
 

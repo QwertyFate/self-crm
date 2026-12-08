@@ -28,6 +28,26 @@
    to the deal's contact (FONIO_CHANGES). It never fails the request; what it
    decided is in fonio_calls (GET /api/integrations/fonio/calls).
 
+   A DEAL'S STAGE IS ONE OF ITS OWN PIPELINE'S (DEALS_BOARD_CHANGES Part 1).
+   PATCH /:id/stage — what the board's drag and drop, the card's menu, the deal
+   window's stepper and the Onboarding page call — answers 400 (code 'stage')
+   to a stage of another pipeline, to a stage that does not exist and to what
+   is no stage id; nothing is written and nothing is fired. No stage at all
+   (null) stays allowed. The Deals board can show the columns of every pipeline
+   at once, so the rule cannot live in the screen alone. POST / and PUT /:id
+   still take pipeline and stage as the deal form sends them.
+
+   ASSIGNING MANY AT ONCE (BULK_EDIT_CHANGES Part 2). POST /bulk/assign gives
+   the deals ticked in the Deals list to one member, or to nobody (null), in
+   ONE statement: they all change or, when it fails, none does. The member
+   must be one of this workspace; a deal that is gone, is another workspace's
+   or is one the member may not see is simply not among the changed ones, and
+   the answer says how many were. Only the assignee and updated_at change. It
+   does NOT notify the workspace — PUT /:id posts "Deal updated" for one deal;
+   fifty at once would be fifty of them — and the Engine has nothing to hear
+   (it listens to stages). A workflow that starts when a deal is assigned
+   sees every one of them at its next tick, as it would one by one.
+
    urgency is an integer 0-4, clamped by clampUrgency() — never trust the body.
 
    WHO SEES A DEAL. When the workspace holds members to what is assigned to
@@ -44,6 +64,7 @@
      POST   / · PUT /:id · DELETE /:id
      PATCH  /:id/stage                what drag and drop calls
      PATCH  /:id/urgency
+     POST   /bulk/assign              { dealIds: [...], assigned_to: id | null }
      GET/POST /:id/objects · DELETE /:id/objects/:objectId   listing links
 
    ⚠ The three /:id/objects handlers query deal_objects by the id in the URL
@@ -59,6 +80,7 @@ const engine      = require('../utils/engine');
 const baseUrl     = require('../utils/base-url');
 const fonioCalls  = require('../utils/fonio-calls');   // fonio calls a new deal's contact (FONIO_CHANGES Part 3)
 const visibility  = require('../utils/visibility');    // members held to what is assigned to them
+const { isId, idList } = require('../utils/ids');      // what a bulk action may name as an id
 
 router.use(requireAuth);
 
@@ -66,6 +88,12 @@ function clampUrgency(v) {
   const n = parseInt(v, 10);
   if (!Number.isInteger(n)) return 0;
   return Math.min(4, Math.max(0, n));
+}
+
+// A stage id as the screen sends it: a whole number above 0, as a number or as its digits — nothing
+// else is handed to the database as one.
+function isStageId(v) {
+  return (typeof v === 'number' || typeof v === 'string') && /^[1-9]\d{0,8}$/.test(String(v));
 }
 
 // Tell the Upgrads Engine when a deal lands in a trigger stage. Fire-and-forget:
@@ -194,7 +222,18 @@ router.patch('/:id/stage', async (req, res, next) => {
       read
     );
     if (!before) return res.status(404).json({ error: 'Not found' });
-    const write = [req.body.stage_id||null, req.params.id, req.workspaceId];
+    // The stage must be one of the deal's own pipeline. Asked after the read above, which has already
+    // answered whether this user sees the deal at all; no stage (null) needs no question.
+    const stageId = req.body.stage_id||null;
+    if (stageId !== null) {
+      if (!isStageId(stageId)) return res.status(400).json({ error: 'That is not a stage.', code: 'stage' });
+      const { rows: [own] } = await pool.query(
+        'SELECT 1 FROM pipeline_stages ps JOIN deals d ON d.pipeline_id = ps.pipeline_id WHERE ps.id=$1 AND d.id=$2 AND d.workspace_id=$3',
+        [stageId, req.params.id, req.workspaceId]
+      );
+      if (!own) return res.status(400).json({ error: 'That stage belongs to another pipeline.', code: 'stage' });
+    }
+    const write = [stageId, req.params.id, req.workspaceId];
     const result = await pool.query(
       `UPDATE deals SET stage_id=$1, updated_at=NOW() WHERE id=$2 AND workspace_id=$3${visibility.deals(req, write, 'deals')}`,
       write
@@ -235,6 +274,31 @@ router.delete('/:id', async (req, res, next) => {
     );
     if (result.rowCount === 0) return res.status(404).json({ error: 'Not found' });
     res.json({ success: true });
+  } catch (e) { next(e); }
+});
+
+router.post('/bulk/assign', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const ids = idList(body.dealIds);
+    if (!ids) return res.status(400).json({ error: 'dealIds must be a list of deal ids', code: 'ids' });
+    // Who they go to must be SAID: null for nobody, or a member's id. A request without it changes nothing.
+    const to = body.assigned_to;
+    const nobody = to === null;
+    if (!nobody && !isId(to)) {
+      return res.status(400).json({ error: 'assigned_to must be a member of this workspace, or null for nobody', code: 'assignee' });
+    }
+    let member = null;
+    if (!nobody) {
+      ({ rows: [member] } = await pool.query('SELECT id, name FROM users WHERE id=$1 AND workspace_id=$2', [Number(to), req.workspaceId]));
+      if (!member) return res.status(400).json({ error: 'That person is not a member of this workspace.', code: 'assignee' });
+    }
+    const params = [member ? member.id : null, req.workspaceId, ids];
+    const result = await pool.query(
+      `UPDATE deals SET assigned_to=$1, updated_at=NOW() WHERE workspace_id=$2 AND id = ANY($3::int[])${visibility.deals(req, params, 'deals')}`,
+      params
+    );
+    res.json({ updated: result.rowCount, assigned_to: member ? member.id : null, assigned_to_name: member ? member.name : null });
   } catch (e) { next(e); }
 });
 

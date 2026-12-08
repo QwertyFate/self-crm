@@ -12,14 +12,27 @@
    STATE  dealsUI holds the filters, the sort, the selection and the summary
    toggle. visibleDeals() applies all of it and is the function to read if you
    want to know what is on screen. currentPipelineId is null when the pipeline
-   picker is on "All pipelines" — only possible in list mode, which is why
-   summaryStages() falls back to every pipeline's stages there.
+   picker is on "All pipelines", which is why summaryStages() falls back to
+   every pipeline's stages there.
+
+   ALL PIPELINES (DEALS_BOARD_CHANGES Part 1)  The list starts on "All
+   pipelines". The board starts on the first pipeline and shows every pipeline
+   only once the user chose that ON THE BOARD (dealsUI.boardAll, remembered in
+   localStorage.dealsBoardAll). It then draws one board per pipeline, under
+   each other — a "lane" each, every pipeline with its own stages, nothing
+   merged. A card moves only among the columns of its own pipeline (dealFits);
+   the server holds PATCH /api/deals/:id/stage to the same rule.
+   A lane can be folded away (Part 2): the pipeline's name is a button, a
+   folded lane keeps its head (name, number of deals, value) and draws no
+   columns. Which pipelines are folded is dealsUI.folded — pipeline ids,
+   remembered in localStorage.dealsFoldedLanes.
 
    FUNCTION MAP
      data/format   urgencyMeta, urgencyLabel, urgencyBadge, fmtEUR,
                    fmtEURShort, fmtDateShort, agoDays, sumValue
-     pipelines     currentPipeline, stagesOf, summaryStages,
-                   populatePipelineSelect, onPipelineChange
+     pipelines     currentPipeline, stagesOf, summaryStages, dealFits,
+                   populatePipelineSelect, onPipelineChange,
+                   dealsBoardShowsAll
      state         visibleDeals, dealsKpis, loadDeals, setDealView, renderDeals
      columns       effectiveDealColumns, renderDealColumnSettings,
                    dealColDragStart, dealColDrop, dealColToggle,
@@ -27,14 +40,16 @@
      summary       renderDealsSummary, toggleDealsSummary, jumpToStage
      toolbar       renderDealsToolbar, dealFilterFields, dealsFilterActive,
                    dealsChip, openDealsChip, onDealsSearch, clearDealsFilters
-     board         renderDealsBoard, dealCard, addDealInStage, openDealKebab,
-                   applyStage, moveDealToStage, setDealUrgency
+     board         renderDealsBoard, dealBoardColumns, dealCard, addDealInStage,
+                   openDealKebab, applyStage, moveDealToStage, setDealUrgency
+     lanes         dealFoldedLanes, setDealLaneFolded, toggleDealLane
      list          renderDealsList, sortDeals, sortDealsBy, toggleDealSelected,
-                   toggleAllDeals, bulkDeals
+                   toggleAllDeals, bulkDeals, bulkAssignDeals
      drag & drop   dealDragStart, dealDragEnd, dealDragOver, dealDragLeave,
-                   dealDrop   (drop = PATCH /api/deals/:id/stage)
-     autoscroll    dealEdgeScrollDelta, dealAutoScrollMove, dealAutoScrollStart,
-                   dealAutoScrollStop   (the board scrolls while a card is dragged near an edge)
+                   dealDrop, dealLockLanes   (drop = PATCH /api/deals/:id/stage)
+     autoscroll    dealEdgeScrollDelta, dealSideScroller, dealAutoScrollMove,
+                   dealAutoScrollStart, dealAutoScrollStop
+                   (the board scrolls while a card is dragged near an edge)
      misc          deleteDeals, openDealsMoreMenu, exportDealsCsv
 
    NOTE  moving a deal into a trigger stage makes the SERVER fire an outbound
@@ -90,11 +105,17 @@ function sumValue(list) { return list.reduce((s, d) => s + (Number(d.value) || 0
 
 /* ---------- state ---------- */
 // Filters, sort, selection and the summary toggle of the Deals page (per tab; the summary toggle is remembered).
-let dealsUI = { q: '', owner: null, urgency: null, stage: null, cf: {}, sort: { key: 'created_at', dir: -1 }, sel: new Set(), summary: localStorage.getItem('dealsSummary') !== '0' };
+// boardAll: the board shows every pipeline, one board each — chosen on the board, and remembered too.
+// folded: the pipelines whose lane is folded away on that board (their ids) — remembered as well.
+let dealsUI = { q: '', owner: null, urgency: null, stage: null, cf: {}, sort: { key: 'created_at', dir: -1 }, sel: new Set(), summary: localStorage.getItem('dealsSummary') !== '0', boardAll: localStorage.getItem('dealsBoardAll') === '1', folded: dealFoldedLanes() };
 let dealsSearchTimer = null;
 
 function currentPipeline() { return pipelines.find(p => p.id === currentPipelineId) || null; }
 function stagesOf(d) { return pipelines.find(p => p.id === d.pipeline_id)?.stages || []; }
+// A deal only ever sits in a stage of its own pipeline: what the board lets a card be dropped on.
+function dealFits(deal, stageId) { return !!deal && stagesOf(deal).some(s => s.id === stageId); }
+// The board is on "All pipelines": one board per pipeline is what it shows (or will, when the page opens).
+function dealsBoardShowsAll() { return dealViewMode === 'kanban' && !currentPipelineId && !!dealsUI.boardAll; }
 // The stages the summary strip charts and the stage chip offers. With one pipeline selected those
 // are its stages; on "All pipelines" (list mode only) every pipeline's, name-prefixed so two
 // pipelines' "Won" stay apart. An entry is always a single stage, so filtering by `id` still works.
@@ -147,23 +168,27 @@ async function loadDeals() {
   setDealView(dealViewMode);
 }
 
-// Board mode always shows one pipeline's stages, so "All pipelines" would always render
-// empty there — it's only offered in list mode, which can mix deals from every pipeline.
+// "All pipelines" is offered in both views. The list starts on it. The board starts on the first
+// pipeline, as it always did, and is on "All pipelines" only once the user chose that on the board
+// (dealsUI.boardAll) — renderDealsBoard() then draws one board per pipeline. A chosen pipeline that
+// is gone is forgotten first, so the board falls back to the first one instead of to nothing.
 function populatePipelineSelect() {
   const sel = document.getElementById('deals-pipeline-select');
   if (!sel) return;
-  sel.innerHTML = (dealViewMode === 'kanban' ? '' : `<option value="">${esc(t('opt_all_pipelines'))}</option>`) +
+  sel.innerHTML = `<option value="">${esc(t('opt_all_pipelines'))}</option>` +
     pipelines.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-  if (dealViewMode === 'kanban' && !currentPipelineId && pipelines.length)
-    currentPipelineId = pipelines[0].id;
   if (currentPipelineId && !pipelines.find(p => p.id === currentPipelineId))
     currentPipelineId = null;
+  if (dealViewMode === 'kanban' && !currentPipelineId && !dealsUI.boardAll && pipelines.length)
+    currentPipelineId = pipelines[0].id;
   sel.value = currentPipelineId || '';
 }
 
 async function onPipelineChange() {
   const sel = document.getElementById('deals-pipeline-select');
   currentPipelineId = sel.value ? parseInt(sel.value) : null;
+  // What the board shows without a single pipeline is the choice made on the board; the list's is its own.
+  if (dealViewMode === 'kanban') { dealsUI.boardAll = !currentPipelineId; localStorage.setItem('dealsBoardAll', dealsUI.boardAll ? '1' : '0'); }
   const url = currentPipelineId ? `/api/deals?pipeline_id=${currentPipelineId}` : '/api/deals';
   deals = await api.get(url);
   dealsUI.sel.clear(); dealsUI.stage = null;
@@ -300,12 +325,15 @@ function toggleDealsSummary() {
 }
 // A click on the stage strip or legend scrolls that column into view. The list has no column to
 // scroll to, so there the stage toggles the stage filter instead of yanking the user to the board.
+// On the board of every pipeline a column of a folded pipeline is not drawn: that lane is opened first.
 function jumpToStage(stageId) {
   if (dealViewMode === 'list') {
     dealsUI.stage = dealsUI.stage === stageId ? null : stageId;
     renderDeals();
     return;
   }
+  const own = currentPipeline() ? null : pipelines.find(p => (p.stages || []).some(s => s.id === stageId));
+  if (own && (dealsUI.folded || []).includes(own.id)) setDealLaneFolded(own.id, false);
   document.querySelector(`#deals-board .col-board[data-stage="${stageId}"]`)?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
 }
 
@@ -370,20 +398,59 @@ function clearDealsFilters() {
 }
 
 /* ---------- board ---------- */
+// One pipeline chosen: its stages as columns, filling the page. "All pipelines": one such board per
+// pipeline, under each other — a lane each (name, number of deals, value, then its own stages as
+// columns). Pipelines have different stages, so nothing is merged. How far a lane was scrolled
+// sideways is kept across a redraw (the lanes are drawn anew; the board itself keeps its own scroll).
+// The pipeline's name is the button that folds its lane away: a folded lane keeps its head — the
+// name, the number of deals, the value — and draws neither columns nor the "no stages" note.
 function renderDealsBoard() {
   const board = document.getElementById('deals-board');
   if (!board) return;
+  const pipeline = currentPipeline();
+  board.classList.toggle('stacked', !pipeline && pipelines.length > 0);
   if (!pipelines.length) {
     board.innerHTML = `<div class="empty" style="flex:1">${icon('deals')}<b>${esc(t('no_pipelines'))}</b></div>`;
     return;
   }
-  const pipeline = currentPipeline();
-  if (!pipeline) {
-    board.innerHTML = `<div class="empty" style="flex:1">${icon('kanban')}<b>${esc(t('no_pipeline_selected'))}</b></div>`;
-    return;
-  }
-  const list = visibleDeals(), total = sumValue(deals) || 1;
-  board.innerHTML = (pipeline.stages || []).map(stage => {
+  const list = visibleDeals();
+  if (pipeline) { board.innerHTML = dealBoardColumns(pipeline, list); return; }
+  const scrolled = new Map([...board.querySelectorAll('.lane')].map(l => [l.dataset.pipeline, l.querySelector('.lane-cols')?.scrollLeft || 0]));
+  board.innerHTML = pipelines.map(p => {
+    const mine = list.filter(d => d.pipeline_id === p.id), folded = (dealsUI.folded || []).includes(p.id);
+    return `<section class="lane${folded ? ' folded' : ''}" data-pipeline="${p.id}" aria-label="${esc(p.name)}">
+      <div class="lane-head"><h2 class="lane-name"><button class="lane-fold" type="button" aria-expanded="${!folded}" onclick="toggleDealLane(${p.id})">${icon(folded ? 'chevron-right' : 'chevron-down', 'ic-sm')}<span>${esc(p.name)}</span></button></h2><span class="lane-meta">${esc(tf('n_deals', { n: mine.length }))}</span><span class="lane-meta">${fmtEURShort(sumValue(mine))}</span></div>
+      ${folded ? '' : (p.stages || []).length ? `<div class="lane-cols">${dealBoardColumns(p, mine)}</div>` : `<div class="lane-none muted">${esc(t('intg_no_stages_in_pipeline'))}</div>`}
+    </section>`;
+  }).join('');
+  board.querySelectorAll('.lane').forEach(l => { const x = scrolled.get(l.dataset.pipeline), cols = l.querySelector('.lane-cols'); if (x && cols) cols.scrollLeft = x; });
+}
+/* ---------- lanes folded away (the board of every pipeline) ---------- */
+// The pipelines whose lane is folded away, as the browser remembers them: a list of pipeline ids.
+// Whatever else is stored there — nothing, something unreadable, something that is no list — is no fold.
+function dealFoldedLanes() {
+  try { const kept = JSON.parse(localStorage.getItem('dealsFoldedLanes') || '[]'); return Array.isArray(kept) ? kept.filter(id => Number.isInteger(id)) : []; }
+  catch { return []; }
+}
+// Fold a pipeline's lane away or open it, remember it, and draw the board anew.
+function setDealLaneFolded(pipelineId, folded) {
+  const others = (dealsUI.folded || []).filter(id => id !== pipelineId);
+  dealsUI.folded = folded ? [...others, pipelineId] : others;
+  localStorage.setItem('dealsFoldedLanes', JSON.stringify(dealsUI.folded));
+  renderDealsBoard();
+}
+// The pipeline's name was pressed. The board is drawn anew, so the press's own button is a new one:
+// the keyboard stays on it.
+function toggleDealLane(pipelineId) {
+  setDealLaneFolded(pipelineId, !(dealsUI.folded || []).includes(pipelineId));
+  [...document.querySelectorAll('#deals-board .lane')].find(l => Number(l.dataset.pipeline) === pipelineId)?.querySelector('.lane-fold')?.focus();
+}
+
+// The stage columns of one pipeline, with the deals of `list` that sit in them. The bar under a
+// column's sum is the column's share of the whole value of that pipeline's deals.
+function dealBoardColumns(pipeline, list) {
+  const total = sumValue(deals.filter(d => d.pipeline_id === pipeline.id)) || 1;
+  return (pipeline.stages || []).map(stage => {
     const items = list.filter(d => d.stage_id === stage.id), v = sumValue(items);
     return `<section class="col-board" data-stage="${stage.id}" aria-label="${esc(stage.name)}" ondragover="dealDragOver(event)" ondragleave="dealDragLeave(event)" ondrop="dealDrop(event,${stage.id})">
       <div class="col-head"><i style="width:9px;height:9px;border-radius:50%;background:${esc(stage.color)}"></i><span class="nm">${esc(stage.name)}</span><span class="cnt">${items.length}</span>
@@ -414,9 +481,11 @@ function dealCard(d) {
   </div>`;
 }
 
-// The + in a column header: the existing deal modal, with pipeline and stage preselected.
+// The + in a column header: the existing deal modal, with pipeline and stage preselected. The
+// pipeline is the stage's own: with every pipeline on the board there is no single chosen one.
 async function addDealInStage(stageId) {
-  await openDealForm({ pipelineId: currentPipelineId, stageId });
+  const own = pipelines.find(p => (p.stages || []).some(s => s.id === stageId));
+  await openDealForm({ pipelineId: own ? own.id : currentPipelineId, stageId });
 }
 
 /* ---------- card / row menu ---------- */
@@ -453,10 +522,11 @@ async function patchStage(id, stageId) {
   try { return await api.patch(`/api/deals/${id}/stage`, { stage_id: stageId }); }
   finally { setBoardBusy(false); }
 }
-// Optimistic move with a toast and Undo; a failed PATCH puts the deal back.
+// Optimistic move with a toast and Undo; a failed PATCH puts the deal back. A stage of another
+// pipeline is not a move at all: nothing is drawn and nothing is asked of the server.
 async function moveDealToStage(id, stageId) {
   const deal = deals.find(d => d.id === id);
-  if (!deal || deal.stage_id === stageId) return;
+  if (!deal || deal.stage_id === stageId || !dealFits(deal, stageId)) return;
   const prev = { stage_id: deal.stage_id, stage_name: deal.stage_name, stage_color: deal.stage_color };
   applyStage(deal, stageId); renderDeals();
   const res = await patchStage(id, stageId);
@@ -559,6 +629,7 @@ function renderDealsList() {
 
   if (bulk) bulk.innerHTML = sel.size ? `<div class="bulkbar" role="toolbar"><b>${esc(tf('n_selected', { n: sel.size }))}</b>
       <button class="btn btn-sm" type="button" onclick="bulkDeals('stage',this)">${esc(t('move_to_stage'))}</button>
+      <button class="btn btn-sm" type="button" onclick="bulkDeals('assign',this)" aria-haspopup="menu">${esc(t('tk_bulk_assign'))}</button>
       <button class="btn btn-sm" type="button" onclick="bulkDeals('delete',this)">${esc(t('btn_delete'))}</button>
       <button class="btn btn-sm" type="button" style="margin-left:auto" onclick="bulkDeals('clear',this)">${esc(t('clear_selection'))}</button></div>` : '';
   if (foot) foot.innerHTML = `<span>${esc(tf('of_deals', { a: rows.length, b: deals.length }))}</span><span class="tnum">${esc(t('total_lbl'))} <b style="color:var(--text)">${fmtEUR(sumValue(rows))}</b></span>`;
@@ -568,6 +639,15 @@ function bulkDeals(action, anchor) {
   const ids = [...dealsUI.sel];
   if (action === 'clear') { dealsUI.sel.clear(); renderDealsList(); return; }
   if (action === 'delete') { deleteDeals(ids); return; }
+  // Assign (BULK_EDIT_CHANGES Part 2): the team as a menu, "Unassigned" first; one choice gives every ticked deal to that person
+  if (action === 'assign') {
+    ui.menu(anchor, [
+      { label: t('detail_unassigned'), onSelect: () => bulkAssignDeals(null, null) },
+      { sep: true },
+      ...members.map(m => ({ label: m.name + (m.id === currentUser?.id ? ' ' + t('you_marker') : ''), onSelect: () => bulkAssignDeals(m.id, m.name) })),
+    ]);
+    return;
+  }
   if (action === 'stage') {
     const selected = deals.filter(d => ids.includes(d.id));
     const pids = [...new Set(selected.map(d => d.pipeline_id))];
@@ -581,6 +661,21 @@ function bulkDeals(action, anchor) {
     });
     ui.menu(anchor, items);
   }
+}
+
+// One request for every ticked deal (POST /api/deals/bulk/assign). Then the deals are read again from the
+// server — a member who only sees their own no longer sees what they handed over — and drawn with the same
+// pipeline, filters and sort; the selection is cleared. A refusal changes nothing and says why.
+async function bulkAssignDeals(userId, name) {
+  const dealIds = [...dealsUI.sel];
+  if (!dealIds.length) return;
+  const res = await api.post('/api/deals/bulk/assign', { dealIds, assigned_to: userId });
+  if (!res || res.error) { ui.toast(res?.error || t('core_network_error')); return; }
+  const fresh = await api.get(currentPipelineId ? `/api/deals?pipeline_id=${currentPipelineId}` : '/api/deals');
+  if (Array.isArray(fresh)) deals = fresh;
+  dealsUI.sel.clear();
+  renderDeals();
+  ui.toast(userId == null ? tf('bulk_set_unassigned', { n: res.updated }) : tf('tk_assigned_to', { n: res.updated, m: name }));
 }
 
 /* ---------- more menu / export ---------- */
@@ -605,10 +700,29 @@ function exportDealsCsv() {
 }
 
 /* ---------- drag and drop between columns ---------- */
-function dealDragStart(e, id) { dragDealId = id; e.dataTransfer.effectAllowed = 'move'; setTimeout(() => e.target.classList.add('dragging'), 0); dealAutoScrollStart(); }
-function dealDragEnd(e)   { dealAutoScrollStop(); e.target.classList.remove('dragging'); document.querySelectorAll('#deals-board .col-board.drop').forEach(c => c.classList.remove('drop')); }
-function dealDragOver(e)  { if (!dragDealId) return; e.preventDefault(); const col = e.currentTarget.closest('.col-board'); if (col) col.classList.add('drop'); }
+// A card goes only to a column of its own pipeline. With every pipeline on the board the other
+// pipelines' lanes step back while the card is dragged (.locked), and their columns do not take it:
+// dealDragOver leaves the event alone there, so the browser shows "not here" and no drop arrives.
+// The fading (of the card and of the lanes) starts a moment after dragstart: a page that changes
+// inside dragstart can make the browser end the drag at once.
+function dealDragStart(e, id) {
+  dragDealId = id; e.dataTransfer.effectAllowed = 'move';
+  const own = deals.find(d => d.id === id)?.pipeline_id ?? null;
+  setTimeout(() => { e.target.classList.add('dragging'); dealLockLanes(own); }, 0);
+  dealAutoScrollStart();
+}
+function dealDragEnd(e)   { dealAutoScrollStop(); e.target.classList.remove('dragging'); dealLockLanes(null); document.querySelectorAll('#deals-board .col-board.drop').forEach(c => c.classList.remove('drop')); }
+function dealDragOver(e) {
+  if (!dragDealId) return;
+  const col = e.currentTarget.closest('.col-board');
+  if (!col || !dealFits(deals.find(d => d.id === dragDealId), Number(col.dataset.stage))) return;
+  e.preventDefault(); col.classList.add('drop');
+}
 function dealDragLeave(e) { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.classList.remove('drop'); }
+// The lanes of every pipeline but `pipelineId` step back; null brings them all forward again.
+function dealLockLanes(pipelineId) {
+  document.querySelectorAll('#deals-board .lane').forEach(l => l.classList.toggle('locked', pipelineId != null && Number(l.dataset.pipeline) !== pipelineId));
+}
 async function dealDrop(e, stageId) {
   e.preventDefault(); e.currentTarget.classList.remove('drop'); dealAutoScrollStop();
   if (!dragDealId) return;
@@ -626,6 +740,8 @@ async function dealDrop(e, stageId) {
 // is, DEAL_AUTOSCROLL.max px per frame at the edge or beyond it. The loop ends with the
 // drag (dragend / drop), when dragDealId is cleared, or when no dragover has arrived for
 // a second (the pointer left the window, or the card was re-rendered before dragend).
+// With every pipeline on the board it is not the board that scrolls sideways but the row
+// of columns of the card's own pipeline (dealSideScroller).
 const DEAL_AUTOSCROLL = { edge: 72, max: 24 };
 let dealAutoScroll = null;   // { x, y, at, raf } while a drag is in progress
 // Signed px to scroll per frame for a pointer at `pos` against the span [start, end]:
@@ -635,6 +751,17 @@ function dealEdgeScrollDelta(pos, start, end, { edge, max } = DEAL_AUTOSCROLL) {
   if (pos < start + edge) return -Math.ceil(Math.min(1, (start + edge - pos) / edge) * max);
   if (pos > end - edge)   return  Math.ceil(Math.min(1, (pos - (end - edge)) / edge) * max);
   return 0;
+}
+// What scrolls sideways under the drag. One pipeline: the board. Every pipeline: the row of columns
+// of the dragged card's own pipeline, and only while the pointer (at height y) is on that row — the
+// rows of the other pipelines never move under a card that cannot go there.
+function dealSideScroller(board, y) {
+  if (!board.classList.contains('stacked')) return board;
+  const own = deals.find(d => d.id === dragDealId)?.pipeline_id;
+  const row = [...board.querySelectorAll('.lane')].find(l => Number(l.dataset.pipeline) === own)?.querySelector('.lane-cols');
+  if (!row) return null;
+  const r = row.getBoundingClientRect();
+  return y >= r.top && y <= r.bottom ? row : null;
 }
 function dealAutoScrollMove(e) { if (dealAutoScroll) { dealAutoScroll.x = e.clientX; dealAutoScroll.y = e.clientY; dealAutoScroll.at = Date.now(); } }
 function dealAutoScrollStart() {
@@ -646,9 +773,8 @@ function dealAutoScrollStart() {
     if (!dragDealId || Date.now() - s.at > 1000) return dealAutoScrollStop();
     const board = document.getElementById('deals-board');
     if (board && s.x >= 0) {
-      const r = board.getBoundingClientRect();
-      const dx = dealEdgeScrollDelta(s.x, r.left, r.right);
-      if (dx) board.scrollLeft += dx;
+      const side = dealSideScroller(board, s.y);
+      if (side) { const r = side.getBoundingClientRect(); const dx = dealEdgeScrollDelta(s.x, r.left, r.right); if (dx) side.scrollLeft += dx; }
       const cards = document.elementFromPoint(s.x, s.y)?.closest('.col-board .col-cards');
       if (cards) { const c = cards.getBoundingClientRect(); const dy = dealEdgeScrollDelta(s.y, c.top, c.bottom); if (dy) cards.scrollTop += dy; }
     }

@@ -55,10 +55,16 @@ describe("deals.js: filter chips gain custom dropdown fields and Unassigned (Par
     assert.match(sliceFn(deals, 'clearDealsFilters', 'deals.js'), /dealsUI\.cf = \{\}/);
   });
 });
-describe('deals.js: the pipeline select drops "All pipelines" in board mode (it always rendered empty there)', () => {
-  test('populatePipelineSelect omits the all-pipelines option when dealViewMode is kanban, keeps it in list mode', () => {
+// Until DEALS_BOARD_CHANGES Part 1 (2026-12-08) the select dropped "All pipelines" in board mode, because the board
+// could only draw one pipeline's stages. The board now draws one board per pipeline there, so the option is offered
+// in both views; the board still STARTS on the first pipeline and is on "All pipelines" only once that was chosen on
+// the board (dealsUI.boardAll). What the board then draws: tests/client/deals-all-pipelines.test.js.
+describe('deals.js: the pipeline select offers "All pipelines" in both views; the board starts on the first pipeline', () => {
+  test('populatePipelineSelect always writes the all-pipelines option, and auto-picks only on a board that was not put on "All pipelines"', () => {
     const fn = sliceFn(deals, 'populatePipelineSelect', 'deals.js');
-    assert.match(fn, /dealViewMode === 'kanban' \? '' : `<option value="">/);
+    assert.match(fn, /sel\.innerHTML = `<option value="">\$\{esc\(t\('opt_all_pipelines'\)\)\}<\/option>` \+/);
+    assert.doesNotMatch(fn, /dealViewMode === 'kanban' \? ''/, 'the option no longer depends on the view');
+    assert.match(fn, /if \(dealViewMode === 'kanban' && !currentPipelineId && !dealsUI\.boardAll && pipelines\.length\)\s+currentPipelineId = pipelines\[0\]\.id;/);
   });
   test('setDealView re-populates the select and refetches only if the pipeline selection actually changed', () => {
     const fn = sliceFn(deals, 'setDealView', 'deals.js');
@@ -70,27 +76,57 @@ describe('deals.js: the pipeline select drops "All pipelines" in board mode (it 
     assert.match(fn, /populatePipelineSelect\(\);/);
     assert.doesNotMatch(fn, /opt_all_pipelines/);
   });
-  test('behaviorally: board mode never offers "All pipelines" and auto-picks the first real one; list mode offers it', () => {
-    const F = loadFns('public/js/deals.js', ['populatePipelineSelect'], {
-      state: { pipelines: [{ id: 5, name: 'Sales' }, { id: 6, name: 'Rentals' }], currentPipelineId: null, dealViewMode: 'kanban' },
-      extra: `
-        const t = k => ({ opt_all_pipelines: 'All pipelines' })[k];
-        const esc = s => String(s ?? '');
-        const fakeSel = { innerHTML: '', _value: '', set value(v) { this._value = String(v); }, get value() { return this._value; } };
-        const document = { getElementById: id => id === 'deals-pipeline-select' ? fakeSel : null };
-      `,
-      expose: ['fakeSel'],
-    });
-    F.__set('dealViewMode', 'kanban');
+  const load = state => loadFns('public/js/deals.js', ['populatePipelineSelect'], {
+    state: { pipelines: [{ id: 5, name: 'Sales' }, { id: 6, name: 'Rentals <b>' }], currentPipelineId: null, dealViewMode: 'kanban', dealsUI: { boardAll: false }, ...state },
+    extra: `
+      const t = k => ({ opt_all_pipelines: 'All pipelines' })[k];
+      const esc = s => String(s ?? '').replace(/</g, '&lt;');
+      const fakeSel = { innerHTML: '', _value: '', set value(v) { this._value = String(v); }, get value() { return this._value; } };
+      const document = { getElementById: id => id === 'deals-pipeline-select' ? fakeSel : null };
+      function __picked() { return currentPipelineId; }
+    `,
+    expose: ['fakeSel', '__picked'],
+  });
+  const OPTIONS = '<option value="">All pipelines</option><option value="5">Sales</option><option value="6">Rentals &lt;b></option>';
+  test('behaviorally: the board offers "All pipelines" too, and — not put on it — still opens on the first pipeline', () => {
+    const F = load({});
     F.populatePipelineSelect();
-    assert.doesNotMatch(F.fakeSel.innerHTML, /All pipelines/, 'board mode must not offer the option that always renders empty');
-    assert.equal(F.fakeSel.value, '5', 'auto-picks the first real pipeline when none was selected');
-
-    F.__set('dealViewMode', 'list');
-    F.__set('currentPipelineId', null);
+    assert.equal(F.fakeSel.innerHTML, OPTIONS, 'the same options as the list, a pipeline\'s name escaped');
+    assert.deepEqual([F.fakeSel.value, F.__picked()], ['5', 5], 'auto-picks the first real pipeline when none was selected');
+  });
+  test('behaviorally: a board that was put on "All pipelines" stays on it', () => {
+    const F = load({ dealsUI: { boardAll: true } });
     F.populatePipelineSelect();
-    assert.match(F.fakeSel.innerHTML, /All pipelines/, 'list mode can mix every pipeline, so the option stays');
-    assert.equal(F.fakeSel.value, '', 'list mode does not force a pipeline selection');
+    assert.equal(F.fakeSel.innerHTML, OPTIONS);
+    assert.deepEqual([F.fakeSel.value, F.__picked()], ['', null], 'no pipeline is forced on it');
+    F.__set('currentPipelineId', 6); F.populatePipelineSelect();
+    assert.deepEqual([F.fakeSel.value, F.__picked()], ['6', 6], 'and a chosen pipeline is kept, whatever was chosen before');
+  });
+  test('behaviorally: the list starts on "All pipelines" and never forces a pipeline, whatever the board\'s choice', () => {
+    for (const boardAll of [false, true]) {
+      const F = load({ dealViewMode: 'list', dealsUI: { boardAll } });
+      F.populatePipelineSelect();
+      assert.equal(F.fakeSel.innerHTML, OPTIONS);
+      assert.deepEqual([F.fakeSel.value, F.__picked()], ['', null], `boardAll ${boardAll}`);
+    }
+  });
+  test('behaviorally: a chosen pipeline that is gone is forgotten — the board falls back to the first one, the list and an all-pipelines board to all', () => {
+    let F = load({ currentPipelineId: 99 });
+    F.populatePipelineSelect();
+    assert.deepEqual([F.fakeSel.value, F.__picked()], ['5', 5], 'the board: the first pipeline, not an empty board');
+    F = load({ currentPipelineId: 99, dealsUI: { boardAll: true } });
+    F.populatePipelineSelect();
+    assert.deepEqual([F.fakeSel.value, F.__picked()], ['', null]);
+    F = load({ currentPipelineId: 99, dealViewMode: 'list' });
+    F.populatePipelineSelect();
+    assert.deepEqual([F.fakeSel.value, F.__picked()], ['', null]);
+  });
+  test('behaviorally: without any pipeline nothing is picked, in either view', () => {
+    for (const dealViewMode of ['kanban', 'list']) {
+      const F = load({ pipelines: [], dealViewMode });
+      F.populatePipelineSelect();
+      assert.deepEqual([F.fakeSel.innerHTML, F.fakeSel.value, F.__picked()], ['<option value="">All pipelines</option>', '', null], dealViewMode);
+    }
   });
 });
 describe('deals.js: pure helpers in a sandbox', () => {

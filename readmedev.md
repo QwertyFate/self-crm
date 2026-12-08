@@ -179,6 +179,8 @@ Every variable the code actually reads (grep `process.env`), grouped by what bre
 | `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY` | [utils/assistant.js](utils/assistant.js) | for the console's Assistant | One key each for Claude and for DeepSeek — set one or both. The tab offers the models of every maker whose key is set; neither set: the tab says "Not set up" |
 | `ASSISTANT_MODEL` | [utils/assistant.js](utils/assistant.js) | no | The model an order goes to when it names none: `claude-opus-5-5`, or `deepseek-v4-pro` where only DeepSeek's key is set |
 | `ASSISTANT_DIR` | [utils/assistant-store.js](utils/assistant-store.js) | no | The folder the Assistant's conversations are kept in, one JSON file each; default `data/assistant` in the app's folder (in `.gitignore`; `package.json` tells nodemon not to restart on it) |
+| `BACKUP_DIR` | [utils/backup-files.js](utils/backup-files.js) | no | The folder the automatic backups are kept in, one `.tar.gz` each; default `data/backups` in the app's folder. It must survive a restart and a deploy. Each file is the whole database (every password hash, every sealed key) |
+| `BACKUP_WORKER` | [utils/backup-schedule.js](utils/backup-schedule.js) | no | `0` keeps this process from making the automatic backups — e.g. a developer's machine that runs against the same database as the server (whichever process is first makes the backup, on ITS disk) |
 | `DEEPSEEK_BASE_URL` | [utils/assistant.js](utils/assistant.js) | no | Another address for DeepSeek's API (a proxy, a stand-in); default `https://api.deepseek.com/anthropic` |
 | `ENGINE_ALLOW_PRIVATE_URLS` | [routes/engine.js](routes/engine.js) | dev only | `=1` lets the Engine URL point at localhost/private IPs (SSRF guard off) |
 | `TEST_APP_ROOT` | [tests/helpers/load-route.js](tests/helpers/load-route.js) | no | Points the tests at a mirror of the app, for baseline-first runs |
@@ -231,8 +233,8 @@ deploy/
   README.md              the operator steps: install, restart after a deploy, logs, stop
 
 routes/              25 files, each mounted at /api/<name> in server.js. See §4.
-                     (admin.js, admin-provision.js, admin-engine.js, admin-transfer.js, admin-facebook.js and
-                     admin-assistant.js all mount at /api/admin.)
+                     (admin.js, admin-provision.js, admin-engine.js, admin-transfer.js, admin-backups.js,
+                     admin-facebook.js and admin-assistant.js all mount at /api/admin.)
 
 public/
   index.html         The ENTIRE app shell: every page, every modal, the SVG icon sprite,
@@ -396,6 +398,14 @@ A **separate** authentication scheme: `POST /login` compares a plaintext `ADMIN_
 | POST | `/provision` | admin | **One-shot tenant creation.** [routes/admin-provision.js](routes/admin-provision.js) — see below |
 | GET | `/provision/list` | admin | Every workspace with its owner, counts and webhook URL — what the console's Provisioning tab renders. Carries no passwords or hashes |
 | GET | `/backup` | admin | **The whole database as one `.tar.gz`** — [routes/admin-transfer.js](routes/admin-transfer.js), [utils/database-backup.js](utils/database-backup.js). Every table read in one `REPEATABLE READ` snapshot, `session` left out, one at a time (409 `code: 'busy'`), read completely before the first byte is sent. The Provisioning tab's **Back up** button; format and limits in [DATABASE_BACKUP_CHANGES.md](DATABASE_BACKUP_CHANGES.md) |
+| GET | `/backups` | admin | **The automatic backups**: the schedule and what happened — `{settings:{on,every,unit,at,keep}, last, failed, prune_error, next, running, server, folder, worker}` ([routes/admin-backups.js](routes/admin-backups.js)). Only reads |
+| PUT | `/backups/settings` | admin | `{on, every, unit, at, keep}` — all five, each of its own kind; 400 `{code:'settings', field}` otherwise and nothing is saved. Saves the schedule in `platform_settings` (key `backup`); never makes a backup itself |
+| GET | `/backups/files/:name` | admin | **A saved backup as a download** (`application/gzip`, its own name, `no-store`). `:name` must be a backup's own name (`upgrads-crm-backup-YYYY-MM-DD-HHMM.tar.gz`) and a real file in the folder — anything else, a slash, a dot-dot, another file, a link, is 404 `{code:'gone'}` and no file is opened ([utils/backup-files.js](utils/backup-files.js) `open`) |
+| DELETE | `/backups/files/:name` | admin | Deletes that one saved backup → `{success, name}`; 404 as above. Asks the database nothing |
+| POST | `/restore/check` | admin | **Restore, the check.** The backup file is the request's body (`server.js` keeps its bytes, up to 200 MB). Reads the file and this database's catalog, writes nothing → `{file, tables:[{name,rows}], replaced, notes, blockers, can_restore}`; 400 `{code}`: `file` · `not_gzip` · `too_big` · `not_backup` · `format` · `version` · `shape` · `damaged`; 409 `busy` |
+| POST | `/restore` | admin | **Restore.** The same file again: a whole backup into an **EMPTY** database, in one transaction ([utils/database-restore.js](utils/database-restore.js)) → `{restored:{tables,rows,created_at}}`; 409 `{code:'blocked', blockers}` when the database is not empty or the file is of a newer version; 422 `{code:'failed'}` when a row does not fit. In every refusal nothing was written |
+| POST | `/backups/files/:name/restore/check` | admin | **Restore from a saved backup, the check.** The same check of a file that lies in the server's folder: the request names it and carries nothing. `:name` as for the download (404 `{code:'gone'}`); the file is read whole through [utils/backup-files.js](utils/backup-files.js) `read`, up to 200 MB (400 `too_big`; an empty file is 400 `file`). The answer and every other refusal are those of `/restore/check` |
+| POST | `/backups/files/:name/restore` | admin | **Restore from a saved backup.** As `/restore`, with that file. The saved file is never changed or deleted. Both ways in share the "one file at a time" (409 `busy`) |
 
 Two UIs talk to this: `public/admin.html` (`/me`, `/login`, `/logout`, `/defaults`, `/features`,
 `/stats`, `/provision`, `/provision/list`, `/backup`) and the in-app `?admin` screen in
@@ -415,6 +425,7 @@ Six routers are mounted at `/api/admin`: [routes/admin.js](routes/admin.js) (eve
 [routes/admin-transfer.js](routes/admin-transfer.js) (`/backup`, and the workspace
 export/import: `/workspaces/:id/export`, `/workspaces/:id/import/check`, `/workspaces/:id/import`,
 `/workspaces/imports` — see [WORKSPACE_TRANSFER_CHANGES.md](WORKSPACE_TRANSFER_CHANGES.md)),
+[routes/admin-backups.js](routes/admin-backups.js) (`/backups`, `/backups/settings`, `/backups/files/:name`, `/backups/files/:name/restore[/check]`, `/restore/check`, `/restore`),
 [routes/admin-facebook.js](routes/admin-facebook.js) and
 [routes/admin-assistant.js](routes/admin-assistant.js). They share the gate,
 [middleware/admin-auth.js](middleware/admin-auth.js).
@@ -425,6 +436,40 @@ tab, and a conversation goes on when the model changes
 `data/assistant/chat-<id>.json` ([utils/assistant-store.js](utils/assistant-store.js)). They hold
 what it read from workspaces, are not part of the console's database backup, and are lost if the
 server's disk is — keep the folder on a disk that survives a deploy (`ASSISTANT_DIR`).
+
+**Automatic backups.** The server makes the file of `GET /backup` by itself on the schedule the
+console sets (every N days or weeks at a time of day **on the server's clock**) and keeps the
+last N in `data/backups` ([utils/backup-files.js](utils/backup-files.js); `BACKUP_DIR`). The
+rules are in [utils/backup-schedule.js](utils/backup-schedule.js): a worker started by
+`server.js` looks once a minute whether one is due; the first is made right after switching it
+on; a failure is written down and tried again an hour later. Two processes on one database
+(a second instance, a developer's machine) make ONE backup per due moment — a claim inside a
+transaction that holds `pg_advisory_xact_lock` decides who — and the file lands on that
+process's disk; `BACKUP_WORKER=0` keeps a process out. Settings and state are two rows of
+`platform_settings` (`backup`, `backup_state`): no table of their own.
+The console lists the kept files (`GET /backups` → `folder.files`, newest first), downloads one and
+deletes one; the name in the address is checked against the pattern of a backup's own name before it
+becomes part of a path.
+
+**Restore.** A backup goes back only into an EMPTY database: every table must be without rows, except
+`session` (never touched), and `platform_invites` / `platform_settings` — what a fresh install and its
+console write themselves; those rows go and the backup's come. The rows are filled parents first, in
+the order of the foreign keys read from the catalog (a table that points at itself as ONE statement),
+so no check is switched off, no constraint is dropped and no special database right is needed.
+Nothing of the file becomes part of a statement's text: names and types come from this database's
+catalog, the lines travel as one parameter and Postgres reads each value from its text form. A
+backup of an older version is fine (new tables stay empty, new columns get their default); one of a
+newer version (a table or column unknown here) is refused. One transaction; the sequences are set
+last. If `db.js` ever writes more rows at a fresh start than the invite code, `FRESH` in
+utils/database-restore.js must learn of it (a test watches `initDb`).
+The backup is either a file sent from the admin's computer or one of the saved ones ("Restore…" in
+the console's list): the two pairs of routes differ only in where the bytes come from — a saved file
+is read from the folder by its checked name — and run the same check and the same restore.
+One row is not restored as it was: a backup the schedule made carries, in `backup_state`, the claim of
+the run that made it; `releaseClaim` (utils/backup-schedule.js) takes `claimed_at` / `claimed_by` out
+inside the restore's transaction (`restore(pool, backup, { finish })`), because in the restored
+database no process is making that backup. The rest of the schedule comes back as the backup has
+it — a schedule that was on is on again, and a backup that is due is made within a minute.
 
 #### `POST /api/admin/provision` — a ready-to-use tenant in one call
 
@@ -531,6 +576,7 @@ Contacts and suppliers are the **same table**, separated by `contact_type` (`'co
 | PUT | `/:id` | member | Full replace; `contact_type` is `COALESCE`d so it survives an omitted field |
 | DELETE | `/:id` | member | |
 | POST | `/bulk/delete` | member | `{contactIds:[...]}` — placeholders built from the array length, still parameterised |
+| POST | `/bulk/assign` | member | `{contactIds:[...], assigned_to: id \| null}` — gives the ticked contacts to one member of the workspace (or to nobody) in ONE `UPDATE … id = ANY($3::int[])`; the member is checked first (400 `{code:'assignee'}`), a list that is not all ids is a 400 `{code:'ids'}`; answers `{updated, assigned_to, assigned_to_name}`. Carries the members' visibility rule; tells neither the Engine nor anybody else |
 
 ### `/api/fields`, `/api/deal-fields`, `/api/task-fields`, `/api/object-fields`
 
@@ -652,8 +698,9 @@ share an id.
 | GET | `/:id` | Plus the linked `objects[]` |
 | POST | `/` | Requires `title` and `pipeline_id`. `urgency` clamped to 0–4. Notifies, and **fires the Engine** if the initial stage is a trigger stage |
 | PUT | `/:id` | Full update. Reads the row first, and fires the Engine only when the stage actually **changed** |
-| PATCH | `/:id/stage` | What drag & drop calls. Same before/after comparison |
+| PATCH | `/:id/stage` | What drag & drop calls. Same before/after comparison. The stage must be one of the deal's **own pipeline**: a stage of another pipeline, one that does not exist, or anything that is no stage id is a 400 `{code:'stage'}` and nothing is written or fired; `null` (no stage) stays allowed |
 | PATCH | `/:id/urgency` | `{urgency}` 0–4 |
+| POST | `/bulk/assign` | `{dealIds:[...], assigned_to: id \| null}` — gives the deals ticked in the list to one member of the workspace (or to nobody) in ONE `UPDATE … id = ANY($3::int[])`; the member is checked first (400 `{code:'assignee'}`), a list that is not all ids is a 400 `{code:'ids'}` ([utils/ids.js](utils/ids.js)); answers `{updated, assigned_to, assigned_to_name}`. Carries the members' visibility rule. Does **not** notify the workspace (unlike `PUT /:id`) and does not fire the Engine |
 | DELETE | `/:id` | |
 | GET / POST | `/:id/objects` | Link listings to a deal (`deal_objects` join table) |
 | DELETE | `/:id/objects/:objectId` | |
@@ -854,6 +901,7 @@ drag a card  (public/js/deals.js → moveDealToStage)
    → PATCH /api/deals/:id/stage
        routes/deals.js
          ├─ SELECT stage_id, contact_id, title   (the "before" row)
+         ├─ SELECT 1 FROM pipeline_stages JOIN deals …   (is the stage one of the deal's own pipeline? else 400)
          ├─ UPDATE deals SET stage_id
          ├─ notify(...)                          → notifications.js → notification rows
          └─ if stageNum(new) !== stageNum(before)

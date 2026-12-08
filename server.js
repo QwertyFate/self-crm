@@ -196,6 +196,9 @@ app.use('/api/integrations/calendly/receive', express.raw({ type: '*/*', limit: 
 // A workspace export that is checked or imported in the admin console is sent as the file itself (.tar.gz): its
 // bytes, up to 100 MB, for routes/admin-transfer.js.
 app.use(/^\/api\/admin\/workspaces\/\d+\/import(?=\/|$)/, express.raw({ type: '*/*', limit: '100mb' }));   // (?=…): the slash after "import" must stay in the path, or Express does not run this for …/import/check
+// A database backup that is checked or restored in the admin console is sent as the file itself (.tar.gz): its
+// bytes, up to 200 MB, for routes/admin-backups.js (POST /restore/check and POST /restore).
+app.use('/api/admin/restore', express.raw({ type: '*/*', limit: '200mb' }));
 // Facebook's "a lead arrived" is signed over the raw body (X-Hub-Signature-256), as Cal.com's bookings are.
 app.use('/api/integrations/facebook/receive', express.raw({ type: '*/*', limit: '1mb' }));
 // A lead webhook takes what any tool sends (LEAD_WEBHOOK_CHANGES Part 5): besides JSON (read by express.json()
@@ -245,6 +248,7 @@ app.use('/api/admin',         require('./routes/admin'));
 app.use('/api/admin',         require('./routes/admin-provision'));
 app.use('/api/admin',         require('./routes/admin-engine'));       // Engine Monitor: switches, request log, deliveries (cross-tenant)
 app.use('/api/admin',         require('./routes/admin-transfer'));     // workspace export: the bundle the local CRM imports; GET /backup: the whole database as one file
+app.use('/api/admin',         require('./routes/admin-backups'));      // the automatic backups: their settings and what happened
 app.use('/api/admin',         require('./routes/admin-facebook'));     // the platform's one Facebook connection, for lead ads
 app.use('/api/admin/assistant/ask', assistantAskLimiter);
 app.use('/api/admin',         require('./routes/admin-assistant'));    // the console's assistant: Claude looks at a workspace's setup and proposes a workflow
@@ -429,5 +433,9 @@ initDb()
     // and the steps whose time has come happen (utils/journey-run.js, CUSTOMER_JOURNEY_CHANGES Part 4).
     // JOURNEY_WORKER=0 disables it, e.g. on a second instance. tell: who hears of a task it makes or a deal it moves.
     if (process.env.JOURNEY_WORKER !== '0') require('./utils/journey-run').startWorker(pool, { tell: { notifyUser: require('./notifications').notifyUser, engine: require('./utils/engine') } });
+    // The automatic backups: once a minute it is looked at whether one is due by the schedule the admin console set
+    // (utils/backup-schedule.js, AUTO_BACKUP_CHANGES Part 1); the file is kept in a folder on THIS server's disk.
+    // BACKUP_WORKER=0 disables it, e.g. on a developer's machine that runs against the same database.
+    if (process.env.BACKUP_WORKER !== '0') require('./utils/backup-schedule').startWorker(pool);
   })
   .catch(err => { console.error('Database init failed:', err); process.exit(1); });

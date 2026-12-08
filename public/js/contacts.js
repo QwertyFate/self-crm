@@ -46,7 +46,12 @@
      pagination      goToPage, renderPagination
      selection       toggleSelectMode, toggleContactSelection, toggleSelectAll,
                      updateBulkDeleteButton, clearContactSelection,
+                     openBulkAssignMenu, bulkAssignContacts,
                      openBulkDeleteModal, confirmBulkDelete
+
+   THE BAR OVER THE TABLE ("3 selected") shows while something is ticked:
+   Assign (BULK_EDIT_CHANGES Part 1) gives every ticked contact to one member
+   of the team, or to nobody, in one request; Delete; Clear selection.
 
    The create/edit form lives in modals.js; the read-only detail panel is built
    at runtime by detail-views.js (openContactDetail).
@@ -277,13 +282,19 @@ function startInlineEdit(td, contactId, fieldKey, fieldType) {
       el.innerHTML = '<option value="">—</option>' +
         opts.map(o => `<option value="${esc(o)}"${cur === o ? ' selected' : ''}>${esc(o)}</option>`).join('');
     }
+    // The cell gets its text back ONCE, whoever asks first (a choice, Escape, a click elsewhere). Chrome sends
+    // "blur" to a focused element while it is being taken out of the page: the blur below used to rewrite the
+    // cell in the middle of the rewrite a choice had begun, Chrome refused that one with an error, and the
+    // save in the next statement was never reached — in Chrome a choice here saved nothing.
+    let open = true;
+    const restore = () => { if (!open) return; open = false; td.innerHTML = originalHTML; };
     el.onchange = async () => {
       const raw = el.value;
       const val = fieldType === 'assignee' ? (raw ? parseInt(raw) : null) : (raw || null);
-      td.innerHTML = originalHTML; await commitInlineEdit(contactId, fieldKey, fieldType, val);
+      restore(); await commitInlineEdit(contactId, fieldKey, fieldType, val);
     };
-    el.onkeydown = e => { if (e.key === 'Escape') td.innerHTML = originalHTML; };
-    el.onblur = () => { if (td.contains(el)) td.innerHTML = originalHTML; };
+    el.onkeydown = e => { if (e.key === 'Escape') restore(); };
+    el.onblur = restore;
   } else {
     el = document.createElement('input');
     el.className = 'inline-input';
@@ -594,7 +605,7 @@ function updateBulkDeleteButton() {
   const el = document.getElementById('contacts-bulkbar');
   if (!el) return;
   const n = selectedContactIds.size;
-  el.innerHTML = n ? `<div class="bulkbar" role="toolbar" aria-label="${esc(t('tk_bulk_aria'))}"><b>${esc(tf('n_selected', { n }))}</b><button class="btn btn-sm" type="button" onclick="openBulkDeleteModal()">${t('btn_delete')}</button><button class="btn btn-sm" type="button" style="margin-left:auto" onclick="clearContactSelection()">${esc(t('clear_selection'))}</button></div>` : '';
+  el.innerHTML = n ? `<div class="bulkbar" role="toolbar" aria-label="${esc(t('tk_bulk_aria'))}"><b>${esc(tf('n_selected', { n }))}</b><button class="btn btn-sm" type="button" onclick="openBulkAssignMenu(this)" aria-haspopup="menu">${esc(t('tk_bulk_assign'))}</button><button class="btn btn-sm" type="button" onclick="openBulkDeleteModal()">${t('btn_delete')}</button><button class="btn btn-sm" type="button" style="margin-left:auto" onclick="clearContactSelection()">${esc(t('clear_selection'))}</button></div>` : '';
 }
 
 function clearContactSelection() {
@@ -603,6 +614,29 @@ function clearContactSelection() {
   const selectAllCb = document.getElementById('select-all-checkbox');
   if (selectAllCb) selectAllCb.checked = false;
   updateBulkDeleteButton();
+}
+
+// "Assign" in the bar: the team as a menu, "Unassigned" first. One choice gives every ticked contact to
+// that person (or to nobody).
+function openBulkAssignMenu(anchor) {
+  ui.menu(anchor, [
+    { label: t('detail_unassigned'), onSelect: () => bulkAssignContacts(null, null) },
+    { sep: true },
+    ...members.map(m => ({ label: m.name + (m.id === currentUser?.id ? ' ' + t('you_marker') : ''), onSelect: () => bulkAssignContacts(m.id, m.name) })),
+  ]);
+}
+// One request for all of them (POST /api/contacts/bulk/assign). Then the list is read again from the
+// server — a member who only sees their own no longer sees what they handed over — and drawn with the
+// same filters on the same page; the selection is cleared. A refusal changes nothing and says why.
+async function bulkAssignContacts(userId, name) {
+  const contactIds = Array.from(selectedContactIds);
+  if (!contactIds.length) return;
+  const res = await api.post('/api/contacts/bulk/assign', { contactIds, assigned_to: userId });
+  if (!res || res.error) { ui.toast(res?.error || t('core_network_error')); return; }
+  const fresh = await api.get(`/api/contacts?contact_type=${currentContactType}`);
+  if (Array.isArray(fresh)) contacts = fresh;
+  filterContacts();
+  ui.toast(userId == null ? tf('bulk_set_unassigned', { n: res.updated }) : tf('tk_assigned_to', { n: res.updated, m: name }));
 }
 
 function openBulkDeleteModal() {

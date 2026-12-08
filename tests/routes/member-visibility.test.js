@@ -137,8 +137,14 @@ describe('/api/deals: a held member', () => {
     assert.equal(up[1][6], 44, 'a member may hand the deal to someone else');
     assert.deepEqual(up[1].slice(-3), ['5', 7, 12]);
     state.asked = [];
+    // moving it: the stage is checked against the deal's own pipeline (DEALS_BOARD_CHANGES Part 1) — asked only after
+    // the ruled read has found the deal, and between that read and the ruled write
+    const answer = state.answer;
+    state.answer = t => (/^SELECT 1 FROM pipeline_stages ps JOIN deals d/.test(t) ? { rows: [{}] } : answer(t));
     assert.equal((await deals(HELD, 'PATCH', '/5/stage', { stage_id: 9 })).status, 200);
     assert.equal(find(/^UPDATE deals SET stage_id/)[0][0], `UPDATE deals SET stage_id=$1, updated_at=NOW() WHERE id=$2 AND workspace_id=$3${DEAL('deals', 4)}`);
+    assert.deepEqual(state.asked.slice(0, 3).map(a => a[0].split(' ').slice(0, 2).join(' ')), ['SELECT stage_id,', 'SELECT 1', 'UPDATE deals'], 'the read, then the check, then the write');
+    assert.deepEqual(state.asked[1], ['SELECT 1 FROM pipeline_stages ps JOIN deals d ON d.pipeline_id = ps.pipeline_id WHERE ps.id=$1 AND d.id=$2 AND d.workspace_id=$3', [9, '5', 7]]);
   });
   test('a deal is not put on a contact the member cannot see: new or changed, 404 and nothing written', async () => {
     state.answer = t => (/^SELECT stage_id/.test(t) ? { rows: [{ stage_id: null, contact_id: null, title: 'T' }] } : null);
