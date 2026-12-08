@@ -26,13 +26,14 @@
 
    journey.js asks for this file's part with typeof checks, so the page works
    without it: loadJourneyFixed, journeyFixedShown, journeyFixedPick,
-   journeyFixedOptionsHtml, journeyFixedToolbarHtml, journeyFixedBoardHtml,
-   resetJourneyFixed.
+   journeyFixedToolbarHtml, journeyFixedBoardHtml, resetJourneyFixed. The
+   list of workflows (journey-pick.js) reads journeyFixed and journeyFixedName
+   for its second group.
 
    FUNCTION MAP  loadJourneyFixed, journeyFixedShown, journeyFixedPick,
                  setJourneyFixedActive, openJourneyFixedSettings,
                  resetJourneyFixed;
-                 pure: journeyFixedName, journeyFixedOptionsHtml,
+                 pure: journeyFixedName,
                  journeyFixedSteps, journeyFixedStageId, journeyFixedStepText,
                  journeyFixedStepHtml, journeyFixedBoardHtml,
                  journeyFixedToolbarHtml, journeyFixedErrorText
@@ -81,12 +82,6 @@ function journeyFixedPick(value) {
 function journeyFixedName(fx) {
   if (fx.source === 'webhook') return tf('jx_name_webhook', { name: fx.name || '' });
   return JOURNEY_FIXED_NAMES[fx.key] ? t(JOURNEY_FIXED_NAMES[fx.key]) : String(fx.key);
-}
-// The fixed workflows as a group of the list of workflows; nothing while there are none.
-function journeyFixedOptionsHtml() {
-  if (!journeyFixed.length) return '';
-  const shown = journeyFixedShown();
-  return `<optgroup label="${esc(t('jx_group'))}">${journeyFixed.map(f => `<option value="fx:${esc(f.key)}"${shown && shown.key === f.key ? ' selected' : ''}>${esc(journeyFixedName(f))}</option>`).join('')}</optgroup>`;
 }
 
 // The stage a new deal lands in: the chosen one, else the first of its pipeline (as the server puts it there). null

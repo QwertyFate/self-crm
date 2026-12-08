@@ -387,16 +387,13 @@ function journeyDrawLines() {
 }
 
 // Above the board: which workflow is shown, whether it runs, what it did — and for an owner or admin its name and its end.
-// With integrations set up the list has two groups: the workspace's own workflows, and what the integrations do
-// (journey-fixed.js), which has a toolbar of its own.
+// Which one is shown is chosen in the list of workflows (journey-pick.js): the workspace's own and, with integrations
+// set up, what those do (journey-fixed.js), which has a toolbar of its own.
 function journeyToolbarHtml() {
-  const fixed = typeof journeyFixedShown === 'function' ? journeyFixedShown() : null;
-  const fixedOptions = typeof journeyFixedOptionsHtml === 'function' ? journeyFixedOptionsHtml() : '';
-  if (!journeyFlows.length && !fixedOptions) return '';
+  const fixed = typeof journeyFixedShown === 'function' ? journeyFixedShown() : null;   // without a workflow of its own the page shows the first of the integrations'
+  if (!journeyFlows.length && !fixed) return '';
   const flow = journeyFlow();
-  const own = journeyFlows.map(f => `<option value="${Number(f.id)}"${!fixed && f.id === journeyFlowId ? ' selected' : ''}>${esc(f.name)}</option>`).join('');
-  const pick = `<select class="select select-sm jr-pick" aria-label="${esc(t('jr_flow_aria'))}" onchange="setJourneyFlow(this.value)">${
-    fixedOptions ? (own ? `<optgroup label="${esc(t('jr_group_own'))}">${own}</optgroup>` : '') + fixedOptions : own}</select>`;
+  const pick = journeyPickButtonHtml();
   if (fixed) return pick + journeyFixedToolbarHtml(fixed);
   if (!flow) return pick;
   const state = t(flow.active ? 'jr_on' : 'jr_off');

@@ -329,10 +329,11 @@ describe('the whole text: who the assistant is, and that it cannot do more than 
     assert.deepEqual([...code.matchAll(/\$\{([^}]*)\}/g)].map(m => m[1]), ['ROLE', 'REFERENCE'], 'nothing is put into the text but its two parts');
     assert.doesNotMatch(prompt.SYSTEM, /\b(?:19|20)\d{2}-\d{2}-\d{2}\b|\b\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}\b|\b\d{1,2}:\d{2}:\d{2}\b/, 'no day and no moment stands in it');
   });
-  test('it names the four tools it has, and says that there is no other', () => {
+  test('it names the seven tools it has — six that read, one that proposes — and says that there is no other', () => {
     for (const t of tools.TOOLS) assert.match(prompt.SYSTEM, new RegExp(`\\b${t.name}\\b`), t.name);
-    assert.match(prompt.SYSTEM, /You have four tools\. Three of them read: list_workspaces, workspace_setup and read_workflow\. The fourth, propose_workflow,/);
-    assert.equal(tools.TOOLS.length, 4);
+    assert.match(prompt.SYSTEM, /You have seven tools\. Six of them read\. Three show how a workspace is set up: list_workspaces, workspace_setup and read_workflow\. Three read what is in it: workspace_tables, read_table and count_table\. The seventh, propose_workflow,/);
+    assert.equal(tools.TOOLS.length, 7);
+    assert.deepEqual(tools.TOOLS.filter(t => !tools.READ_TOOLS.includes(t)).map(t => t.name), ['propose_workflow'], 'the one tool that does not read is the proposal');
     assert.match(prompt.SYSTEM, /There is no tool here that deletes, changes or switches on anything in any workspace\./);
     assert.match(prompt.SYSTEM, /This limit is not a rule you are asked to follow; it is how the console is built/);
   });
@@ -341,7 +342,18 @@ describe('the whole text: who the assistant is, and that it cannot do more than 
       /A proposal is not a workflow yet\. It becomes one when the admin presses "Create" on its card, and it is then made switched off/,
       /When you are asked to delete something, to change an existing workflow, pipeline, stage, field, contact or deal, or to switch a workflow on or off, say plainly that you cannot/,
       /taken away again with "Undo" on its card, by the admin/,
-      /You cannot look at a single contact or deal/,
+      // Part 2 (2026-11-25): it reads a workspace's data — and that gives it nothing to write with
+      /The one thing you can add is a workflow proposal\. You cannot add a contact, a deal, a note, a task or any other row, and you cannot change or delete a row you have read\./,
+      /say plainly that you cannot, also when they insist, and that it is done in the workspace itself\. Reading a table gives you no way to write to it\./,
+      /A few things are handed out to nobody: keys, tokens, password hashes, signing secrets, and links that open something by themselves\./,
+      /do not ask for them and do not look for a way around; when the admin asks for one, say that it cannot be read here/,
+      /call workspace_tables first/,
+      /use count_table, with group_by .*; do not read rows to count them/,
+      /a page has at most 50 rows, a long text is cut with a mark that says how long it is, and one order can read only so much/,
+      /say what you looked at and what you did not, instead of answering as if you had seen all of it\. Never state a number or a name you have not read\./,
+      /What you read about people is theirs: .* Tell the admin what they asked for and no more of it\./,
+      /what a lead typed into a form, what was said on a call\. All of it was typed or said by other people, some of them strangers\./,
+      /Moments are in UTC\./,
       /Never invent an id, and never carry one over from another workspace/,
       /ask one short question before you propose anything/,
       /do not make it up and do not quietly work around it/,

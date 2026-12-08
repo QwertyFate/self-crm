@@ -205,13 +205,70 @@ describe('booking and cancelling (kept for booking from a deal, Part 3)', () => 
     fake(() => ({ status: 400, body: { title: 'Invalid Argument', message: 'The supplied parameters are invalid.', details: [{ parameter: 'tracking.utm_campaign', message: 'is missing' }, { message: 'start_time is not available' }] } }));
     await assert.rejects(calendly.createInvitee(TOKEN, { eventType: 'T', start: 's', name: 'n', email: 'e', timezone: 'z' }), e => e.message === 'The supplied parameters are invalid. (tracking.utm_campaign: is missing; start_time is not available)');
   });
-  test('cancelEvent: POST /scheduled_events/:uuid/cancellation; gone or already cancelled counts as done; another failure is thrown', async () => {
-    fake(() => ({ status: 201, body: { resource: {} } }));
-    assert.equal(await calendly.cancelEvent(TOKEN, 'https://api.calendly.com/scheduled_events/EV1', { reason: 'The call was cancelled' }), true);
-    assert.equal(calls[0].url.href, 'https://api.calendly.com/scheduled_events/EV1/cancellation'); assert.equal(calls[0].method, 'POST');
-    for (const status of [403, 404]) { fake(() => ({ status, body: { message: 'x' } })); assert.equal(await calendly.cancelEvent(TOKEN, 'https://api.calendly.com/scheduled_events/EV1'), true); }
+  // Part 5 (2026-11-25): cancelling from the CRM. Calendly's own noes are a 403 "Permission Denied" whose message says
+  // which (its API description lists the three): only "already canceled" counts as done.
+  const EV = 'https://api.calendly.com/scheduled_events/EV1', INV = EV + '/invitees/INV9';
+  const denied = message => ({ status: 403, body: { title: 'Permission Denied', message } });
+  test('refOf: the event (and the invitee) a Calendly URI names; nothing for any other URI', () => {
+    assert.deepEqual(calendly.refOf(EV), { event: 'EV1', invitee: null });
+    assert.deepEqual(calendly.refOf(INV), { event: 'EV1', invitee: 'INV9' });
+    assert.deepEqual(calendly.refOf(INV + '/?x=1'), { event: 'EV1', invitee: 'INV9' });
+    for (const bad of ['https://api.calendly.com/event_types/T1', 'https://api.calendly.com/scheduled_events/', '', null, undefined, 42,
+      EV + '/cancellation', INV + '/extra', EV + '/invitees/']) assert.equal(calendly.refOf(bad), null, String(bad));   // a URI with something after it is not what it claims
+  });
+  test('cancelEvent: POST /scheduled_events/:uuid/cancellation with the reason; an invitee URI names the same event', async () => {
+    fake(() => ({ status: 201, body: { resource: { canceled_by: 'Mara', reason: 'krank', canceler_type: 'host', created_at: 'x' } } }));
+    let bodies = []; const f = globalThis.fetch; globalThis.fetch = (u, init) => { bodies.push(init.body); return f(u, init); };
+    assert.deepEqual(await calendly.cancelEvent(TOKEN, EV, { reason: '  krank  ' }), { gone: false });
+    assert.deepEqual(await calendly.cancelEvent(TOKEN, INV), { gone: false });
+    assert.deepEqual(calls.map(c => [c.method, c.url.href]), [['POST', EV + '/cancellation'], ['POST', EV + '/cancellation']]);
+    assert.deepEqual(bodies.map(b => JSON.parse(b)), [{ reason: 'krank' }, {}], 'the reason trimmed; none means an empty body');
+    assert.equal(calls[0].headers.Authorization, 'Bearer ' + TOKEN);
+  });
+  test('cancelEvent: already cancelled or unknown at Calendly counts as done ({ gone: true }); every other no is thrown', async () => {
+    fake(() => denied('Event is already canceled'));
+    assert.deepEqual(await calendly.cancelEvent(TOKEN, EV), { gone: true });
+    fake(() => ({ status: 404, body: { title: 'Resource Not Found', message: 'x' } }));
+    assert.deepEqual(await calendly.cancelEvent(TOKEN, EV), { gone: true });
+    for (const [message, why] of [['Event in the past', 'past'], ['You are not allowed to cancel this event', 'not_allowed']]) {
+      fake(() => denied(message));
+      await assert.rejects(calendly.cancelEvent(TOKEN, EV), e => e.status === 403 && calendly.cancelRefusal(e) === why, message);
+    }
+    fake(() => ({ status: 403, body: { title: 'Permission Denied', message: 'Insufficient scope', required_scopes: ['scheduled_events:write'] } }));
+    await assert.rejects(calendly.cancelEvent(TOKEN, EV), e => e.status === 403 && e.scopes[0] === 'scheduled_events:write' && calendly.cancelRefusal(e) === null, 'a missing permission is not "done"');
     fake(() => ({ status: 500, body: { message: 'boom' } }));
-    await assert.rejects(calendly.cancelEvent(TOKEN, 'https://api.calendly.com/scheduled_events/EV1'), e => e.status === 500);
+    await assert.rejects(calendly.cancelEvent(TOKEN, EV), e => e.status === 500);
+    fake(() => ({ status: 201, body: {} }));
+    await assert.rejects(calendly.cancelEvent(TOKEN, 'https://api.calendly.com/event_types/T1'), e => e.status === 0);
+    assert.equal(calls.length, 0, 'a URI that names no event is never sent anywhere');
+  });
+  test('cancelRefusal: only Calendly\'s 403 without scopes, by its message; anything else is null', () => {
+    const E = (status, body) => new calendly.CalendlyError(status, body?.message || 'x', body);
+    assert.equal(calendly.cancelRefusal(E(403, { message: 'Event is already canceled' })), 'already');
+    assert.equal(calendly.cancelRefusal(E(403, { message: 'Event in the past' })), 'past');
+    assert.equal(calendly.cancelRefusal(E(403, { message: 'You are not allowed to cancel this event' })), 'not_allowed');
+    assert.equal(calendly.cancelRefusal(E(403, { message: 'something new' })), null);
+    assert.equal(calendly.cancelRefusal(E(400, { message: 'Event in the past' })), null);
+    assert.equal(calendly.cancelRefusal(E(403, { message: 'Event in the past', required_scopes: ['a:write'] })), null);
+    assert.equal(calendly.cancelRefusal(new Error('Event in the past')), null);
+  });
+  test('getEvent: GET /scheduled_events/:uuid: does it stand, and how many people are booked on it', async () => {
+    fake(() => ({ status: 200, body: { resource: { uri: EV, status: 'active', start_time: '2026-12-01T09:00:00.000000Z', invitees_counter: { total: 3, active: 2, limit: 5 } } } }));
+    assert.deepEqual(await calendly.getEvent(TOKEN, INV), { uri: EV, active: true, invitees: 2, start: '2026-12-01T09:00:00.000Z' });
+    assert.deepEqual([calls[0].method, calls[0].url.href], ['GET', EV]);
+    fake(() => ({ status: 200, body: { resource: { uri: EV, status: 'canceled' } } }));
+    assert.deepEqual(await calendly.getEvent(TOKEN, EV), { uri: EV, active: false, invitees: null, start: null });
+    fake(() => ({ status: 404, body: { message: 'gone' } }));
+    await assert.rejects(calendly.getEvent(TOKEN, EV), e => e.status === 404);
+    await assert.rejects(calendly.getEvent(TOKEN, 'nonsense'), e => e.status === 0);
+  });
+  test('getInvitee: GET /scheduled_events/:uuid/invitees/:uuid: does the booking stand, and Calendly\'s two pages for it (https only)', async () => {
+    fake(() => ({ status: 200, body: { resource: { uri: INV, event: EV, status: 'active', rescheduled: false, new_invitee: null, reschedule_url: 'https://calendly.com/reschedulings/R1', cancel_url: 'https://calendly.com/cancellations/C1' } } }));
+    assert.deepEqual(await calendly.getInvitee(TOKEN, INV), { uri: INV, eventUri: EV, active: true, rescheduled: false, newInvitee: null, rescheduleUrl: 'https://calendly.com/reschedulings/R1', cancelUrl: 'https://calendly.com/cancellations/C1' });
+    assert.equal(calls[0].url.href, INV);
+    fake(() => ({ status: 200, body: { resource: { uri: INV, event: EV, status: 'canceled', rescheduled: true, new_invitee: EV + '/invitees/INV10', reschedule_url: 'javascript:alert(1)', cancel_url: 'http://calendly.com/x' } } }));
+    assert.deepEqual(await calendly.getInvitee(TOKEN, INV), { uri: INV, eventUri: EV, active: false, rescheduled: true, newInvitee: EV + '/invitees/INV10', rescheduleUrl: null, cancelUrl: null });
+    await assert.rejects(calendly.getInvitee(TOKEN, EV), e => e.status === 0, 'an event URI is not a booking');
   });
 });
 

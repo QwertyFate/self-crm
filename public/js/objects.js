@@ -816,8 +816,8 @@ function openActivityKebab(anchor, id) {
     items.push({ label, icon: 'users', onSelect: () => openActivityContact(a.contact_id) });
   }
   if (items.length) items.push({ sep: true });
-  if (dvIsLiveMeeting(a)) {
-    items.push({ label: t('cal_resched_btn'), icon: 'refresh', onSelect: () => openCalcomBooking({ reschedule: a, contact: actContactOf(a) || { id: a.contact_id, name: a.contact_name }, dealId: a.deal_id || null, onBooked: () => loadActivities() }) });
+  if (dvIsLiveBooking(a)) {   // Cal.com's or Calendly's: the second is moved on Calendly's own page
+    items.push({ label: dvMoveLabel(a), icon: 'refresh', onSelect: () => openCalcomBooking({ reschedule: a, contact: actContactOf(a) || { id: a.contact_id, name: a.contact_name }, dealId: a.deal_id || null, onBooked: () => loadActivities() }) });
     items.push({ label: t('cal_cancel_btn'), icon: 'x', danger: true, onSelect: () => cancelCalcomMeeting(a, a.contact_name, () => loadActivities()) });
     items.push({ sep: true });
   }

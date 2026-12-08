@@ -50,15 +50,18 @@ function clyTypeLabel(x) {
 }
 
 // The server's refusal, in the page's language. An unknown code falls back to the general line. The second row is
-// what booking from a deal or a contact can be refused for (Part 4; the dialog in detail-views.js says it).
+// what booking from a deal or a contact can be refused for (Part 4; the dialog in detail-views.js says it), the third
+// what cancelling or moving a meeting can be (Part 5).
 const CLY_ERROR_KEYS = { token_shape: 'cly_err_token_shape', calcom_connected: 'cly_blocked', rejected: 'cly_err_rejected', unreachable: 'cly_err_unreachable', not_connected: 'cly_none', event_type: 'cly_err_event_type', reseal: 'cly_err_reseal',
-  start: 'cly_err_start', contact: 'cly_err_contact', no_email: 'cal_book_no_email', no_phone: 'cly_err_no_phone', location: 'cly_err_location' };
-const CLY_LOG_KEYS = { BOOKING_CREATED: 'cal_log_BOOKING_CREATED', BOOKING_RESCHEDULED: 'cal_log_BOOKING_RESCHEDULED', BOOKING_CANCELLED: 'cal_log_BOOKING_CANCELLED', BOOKED_FROM_CRM: 'cal_log_BOOKED_FROM_CRM' };
+  start: 'cly_err_start', contact: 'cly_err_contact', no_email: 'cal_book_no_email', no_phone: 'cly_err_no_phone', location: 'cly_err_location',
+  activity: 'cly_err_meeting', not_found: 'cly_err_meeting', cancelled: 'cly_err_cancelled', past: 'cly_err_past', group: 'cly_group_msg', inactive: 'cly_err_inactive', no_link: 'cly_err_no_link' };
+const CLY_LOG_KEYS = { BOOKING_CREATED: 'cal_log_BOOKING_CREATED', BOOKING_RESCHEDULED: 'cal_log_BOOKING_RESCHEDULED', BOOKING_CANCELLED: 'cal_log_BOOKING_CANCELLED', BOOKED_FROM_CRM: 'cal_log_BOOKED_FROM_CRM', CANCELLED_FROM_CRM: 'cal_log_CANCELLED_FROM_CRM' };
 function clyErrorText(res) {
   if (!res) return t('cal_err_generic');
   if (res.code === 'scope') return tf('cly_err_scope', { scopes: (Array.isArray(res.scopes) ? res.scopes : []).join(', ') });
   if (res.code === 'calendly_error') return tf('cly_err_answer', { detail: res.detail || '' });
   if (res.code === 'refused') return tf('cly_err_refused', { detail: res.detail || '' });
+  if (res.code === 'cancel_refused') return tf('cly_err_cancel_refused', { detail: res.detail || '' });
   if (res.code === 'webhook') return tf('cly_err_webhook', { detail: res.detail || '' });
   return t(CLY_ERROR_KEYS[res.code] || 'cal_err_generic');
 }

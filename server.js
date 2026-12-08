@@ -168,7 +168,7 @@ const breakScoresLimiter = rateLimit({
   standardHeaders: true, legacyHeaders: false,
 });
 
-// The admin console's assistant (/api/admin/assistant/ask): every order is a paid request to Anthropic that can run
+// The admin console's assistant (/api/admin/assistant/ask): every order is a paid request to its model's maker that can run
 // for a minute, so 20 in ten minutes per IP is plenty for a person and too little for a loop.
 const assistantAskLimiter = rateLimit({
   windowMs: 10 * 60 * 1000, max: 20,
@@ -244,7 +244,7 @@ app.use('/api/auth',          require('./routes/auth'));
 app.use('/api/admin',         require('./routes/admin'));
 app.use('/api/admin',         require('./routes/admin-provision'));
 app.use('/api/admin',         require('./routes/admin-engine'));       // Engine Monitor: switches, request log, deliveries (cross-tenant)
-app.use('/api/admin',         require('./routes/admin-transfer'));     // workspace export: the bundle the local CRM imports
+app.use('/api/admin',         require('./routes/admin-transfer'));     // workspace export: the bundle the local CRM imports; GET /backup: the whole database as one file
 app.use('/api/admin',         require('./routes/admin-facebook'));     // the platform's one Facebook connection, for lead ads
 app.use('/api/admin/assistant/ask', assistantAskLimiter);
 app.use('/api/admin',         require('./routes/admin-assistant'));    // the console's assistant: Claude looks at a workspace's setup and proposes a workflow

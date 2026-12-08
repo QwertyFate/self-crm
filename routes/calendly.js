@@ -20,7 +20,10 @@
    unreachable, calendly_error (`detail` is Calendly's message), not_connected,
    event_type, reseal (the stored token cannot be opened any more); and when
    booking: start, contact, no_email, no_phone, location, refused (`detail` is
-   why Calendly would not book: the time is taken, most often).
+   why Calendly would not book: the time is taken, most often); and when
+   cancelling or moving a meeting: activity, not_found, cancelled (the entry
+   already is), past, group (`cancel_url` is Calendly's page for the one
+   person), cancel_refused (`detail`), inactive, no_link.
 
    requireAuth is applied per route, not with router.use, so that Calendly's
    public booking receiver can share this prefix.
@@ -53,13 +56,28 @@
    by the invitee URI Calendly answers with — so the webhook's invitee.created
    lands on the same row and only fills in the meeting link. Any member may
    book; the host is the connected account, the entry belongs to whoever booked.
-   Not here yet: cancel and reschedule from the CRM, a note for the invitation,
-   the assignee as a guest, the Notetaker.
+   Not here yet: a note for the invitation, the assignee as a guest, the
+   Notetaker.
+
+   CANCEL AND RESCHEDULE FROM THE CRM (Part 5)  Both act on an entry Calendly's
+   booking made (source 'calendly', named by its invitee URI) that is not
+   cancelled; everyone may, as everyone may book. POST /cancel cancels the
+   scheduled event at Calendly (which tells the customer, with the reason when
+   given) and marks the entry, which stays. Calendly cancels the whole EVENT,
+   so an event more than one person is booked on is NOT cancelled from here:
+   the answer (409, code group) carries Calendly's own cancel page for the one
+   person. Calendly's API cannot move a booking, so GET /reschedule-link only
+   answers the address of Calendly's reschedule page for the booking, asked
+   from Calendly at that moment (nothing is stored); the entry moves when
+   Calendly's webhook reports the new time (Part 2).
 
    WHO SEES WHAT. When the workspace holds members to what is assigned to them
    (utils/visibility.js), such a member books only for a deal and a contact
    they see: somebody else's is answered exactly like one that does not exist
-   (400, code contact), and Calendly is never asked. GET /logs gives them only
+   (400, code contact), and Calendly is never asked. A meeting follows its
+   deal, else its contact: somebody else's is a 404 (code not_found) for
+   cancelling it and for its reschedule page, before Calendly is asked
+   anything. GET /logs gives them only
    the deliveries that name a deal or a contact they see; a delivery that names
    nobody the CRM knows (a guest it did not take, a bad signature) is for
    owners and admins. The status, the event types and the free times are the
@@ -77,6 +95,8 @@
      POST   /receive/:token    PUBLIC: Calendly's booking webhook, signed
      GET    /slots             ?from=YYYY-MM-DD&days=N&event_type=<uri>: free times by day (everyone)
      POST   /book              { deal_id?, contact_id, event_type?, start, location? }: book it (everyone)
+     POST   /cancel            { activity_id, reason? }: cancel the meeting at Calendly (everyone)
+     GET    /reschedule-link   ?activity_id=: { url } of Calendly's reschedule page for the booking (everyone)
    ═══════════════════════════════════════════════════════════════════════════ */
 
 const express     = require('express');
@@ -539,6 +559,94 @@ router.post('/book', requireAuth, async (req, res, next) => {
       booking: { uri: made.uri, event_uri: made.eventUri, start, location },
       told,
     });
+  } catch (err) { next(err); }
+});
+
+
+// ═══ Calendly: cancel and reschedule from the CRM (Part 5) ═══════════════════
+
+// What a meeting's entry names, for utils/visibility.js: the entry follows its deal, else its contact.
+const MEETING_OF = { deal: 'activities.deal_id', contact: 'activities.contact_id' };
+
+// The entry a request names: one Calendly's booking made, not cancelled. Answers the refusal itself and returns
+// null then. For a member held to their own the entry must be one they see; this read is the gate for both routes:
+// Calendly is asked only after it, and a cancelled booking is then marked whatever happened to its deal meanwhile.
+async function meetingEntry(req, res, wanted) {
+  const id = parseInt(wanted, 10) || null;
+  if (!id) { res.status(400).json({ error: 'activity_id is required', code: 'activity' }); return null; }
+  const asked = [id, req.workspaceId];
+  const { rows: [a] } = await pool.query(
+    `SELECT id, contact_id, deal_id, content, calendly_uri, calendly_event_uri, cancelled_at, event_date, event_time, event_tz FROM activities WHERE id=$1 AND workspace_id=$2 AND source='calendly'${visibility.linked(req, asked, MEETING_OF)}`,
+    asked
+  );
+  if (!a || !a.calendly_uri) { res.status(404).json({ error: 'No Calendly meeting with that id in this workspace', code: 'not_found' }); return null; }
+  if (a.cancelled_at) { res.status(409).json({ error: 'This meeting is already cancelled', code: 'cancelled' }); return null; }
+  return a;
+}
+
+// Calendly's no to something asked about ONE meeting. The connection's own failures (Calendly away, the token wrong
+// or without the permission, Calendly's own fault) are answered by failure(); returns false when `err` is none of those.
+function connectionFailure(res, err) {
+  if (!(err instanceof calendly.CalendlyError)) return false;
+  if (err.status === 0 || err.status === 401 || err.status >= 500 || (err.status === 403 && err.scopes.length)) { failure(res, err); return true; }
+  return false;
+}
+
+router.post('/cancel', requireAuth, async (req, res, next) => {
+  try {
+    const opened = await openConnection(req, res); if (!opened) return;
+    const a = await meetingEntry(req, res, req.body?.activity_id); if (!a) return;
+    const { token } = opened, wid = req.workspaceId;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
+    const eventUri = a.calendly_event_uri || a.calendly_uri;   // the booking's own URI names its event too
+    let gone = false;
+    try {
+      // the event as it stands now: Calendly cancels it for EVERYONE booked on it, so with more than this one person
+      // on it nothing is cancelled from here; the answer points at Calendly's page that cancels only this person
+      const ev = await calendly.getEvent(token, eventUri);
+      if (ev.active && ev.invitees > 1) {
+        const inv = await calendly.getInvitee(token, a.calendly_uri).catch(() => null);
+        return res.status(409).json({ error: 'More than one person is booked on this meeting; cancelling it here would cancel it for all of them', code: 'group', invitees: ev.invitees, cancel_url: inv?.cancelUrl || null });
+      }
+      gone = ev.active ? (await calendly.cancelEvent(token, eventUri, { reason })).gone : true;
+    } catch (err) {
+      if (!(err instanceof calendly.CalendlyError)) throw err;
+      if (connectionFailure(res, err)) return;
+      const why = calendly.cancelRefusal(err);
+      if (why === 'past') return res.status(409).json({ error: 'Calendly does not cancel a meeting that is over', code: 'past' });
+      // an event Calendly no longer knows is as cancelled as one can be; anything else is its no to THIS cancellation
+      if (err.status !== 404) return res.status(409).json({ error: 'Calendly did not accept the cancellation: ' + err.message, code: 'cancel_refused', detail: err.message });
+      gone = true;
+    }
+    // marked, not removed. Calendly's invitee.canceled finds the entry cancelled and changes nothing; should it have
+    // been faster than this line, it has told the assignee already and they are not told twice
+    const { rows: [row] } = await pool.query('UPDATE activities SET cancelled_at=NOW() WHERE id=$1 AND workspace_id=$2 AND cancelled_at IS NULL RETURNING cancelled_at', [a.id, wid]);
+    const told = row
+      ? await booking.tellAssignee(wid, req.userId, { kind: 'cancelled', dealId: a.deal_id, contactId: a.contact_id, title: a.content, event_date: a.event_date, event_time: a.event_time, event_tz: a.event_tz, url: calcom.meetingLinkOf(a.content) })
+      : null;
+    await logDelivery(wid, 'success', { cancel: { event: eventUri, gone }, request: { activity_id: a.id, reason: reason || null } },
+      { trigger: 'CANCELLED_FROM_CRM', uid: a.calendly_uri, title: a.content, reason: reason || null, gone, cancelled_by: req.userId, contact_id: a.contact_id, deal_id: a.deal_id, told }, a.contact_id, a.deal_id, null);
+    res.json({ success: true, activity: { id: a.id, cancelled_at: row?.cancelled_at || new Date().toISOString(), calendly_uri: a.calendly_uri }, gone, told });
+  } catch (err) { next(err); }
+});
+
+// Where the booking is moved: Calendly's own reschedule page for it. Asked from Calendly now, never stored — the
+// address belongs to the booking as it stands, and a moved booking is a new one with a new page.
+router.get('/reschedule-link', requireAuth, async (req, res, next) => {
+  try {
+    const opened = await openConnection(req, res); if (!opened) return;
+    const a = await meetingEntry(req, res, req.query.activity_id); if (!a) return;
+    let inv;
+    try { inv = await calendly.getInvitee(opened.token, a.calendly_uri); }
+    catch (err) {
+      if (!(err instanceof calendly.CalendlyError)) throw err;
+      if (connectionFailure(res, err)) return;
+      // Calendly no longer knows the booking (404), or will not show it to this account
+      return res.status(409).json({ error: 'Calendly no longer has this booking', code: 'inactive' });
+    }
+    if (!inv.active) return res.status(409).json({ error: 'This booking is no longer active at Calendly', code: 'inactive' });
+    if (!inv.rescheduleUrl) return res.status(409).json({ error: 'Calendly named no reschedule page for this booking', code: 'no_link' });
+    res.json({ url: inv.rescheduleUrl, activity_id: a.id });
   } catch (err) { next(err); }
 });
 

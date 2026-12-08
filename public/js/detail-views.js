@@ -378,18 +378,48 @@ function dvZonedParts(iso, zone) {
 // reason, which Cal.com shows the customer); both ask first. Deleting such an entry warns that the
 // booking stays in Cal.com and offers to cancel it instead; "delete here only" is the confirmation.
 const dvIsLiveMeeting = a => !!(a && a.source === 'calcom' && a.calcom_uid && !a.cancelled_at);
+// Calendly's (CALENDLY_CHANGES Part 5): an entry a Calendly booking made that is not cancelled. It is cancelled from
+// here like a Cal.com one, through Calendly's own route. It is MOVED on Calendly's own page — Calendly's API cannot
+// move a booking — and the entry follows when Calendly reports the new time. No join button, no Notetaker for it.
+const dvIsLiveCalendly = a => !!(a && a.source === 'calendly' && !a.cancelled_at);
+// Either service's live meeting: what gets the move and cancel buttons and the delete warning.
+const dvIsLiveBooking = a => dvIsLiveMeeting(a) || dvIsLiveCalendly(a);
+// The word on the move button: Calendly's says where it leads.
+const dvMoveLabel = a => t(dvIsLiveCalendly(a) ? 'cly_resched_btn' : 'cal_resched_btn');
+
+// A small window that sends the user to one of Calendly's own pages (to move a booking; to cancel one person of a
+// meeting several are booked on). The way there is a link the user clicks: a tab opened by script after a request
+// is what browsers block. Without an address there is only the explanation.
+function dvCalendlyPage({ title, message, url }) {
+  const link = /^https:\/\//i.test(String(url || ''))
+    ? `<a class="btn btn-primary" href="${esc(url)}" target="_blank" rel="noopener" data-cly-go>${icon('external')}${esc(t('cly_open_btn'))}</a>` : '';
+  const m = ui.modal({ title, size: 'sm', body: `<p class="sub">${esc(message)}</p>`,
+    footer: `<button class="btn btn-secondary" data-close>${esc(t('btn_close'))}</button>${link}` });
+  on(m.el, 'click', '[data-cly-go]', () => m.close());
+  return m;
+}
+// Move a Calendly meeting: ask the server for Calendly's reschedule page of this booking, then offer it.
+async function openCalendlyReschedule(activity) {
+  if (!dvIsLiveCalendly(activity)) return;
+  const res = await api.get(`/api/integrations/calendly/reschedule-link?activity_id=${encodeURIComponent(activity.id)}`);
+  if (!res || res.error || !res.url) { ui.toast(clyErrorText(res)); return; }
+  dvCalendlyPage({ title: t('cly_resched_btn'), message: t('cly_resched_msg'), url: res.url });
+}
 
 async function cancelCalcomMeeting(activity, contactName, onDone) {
-  if (!dvIsLiveMeeting(activity)) return;
+  if (!dvIsLiveBooking(activity)) return;
+  const cly = dvIsLiveCalendly(activity);   // Calendly's meeting: its own route and its own words
   const m = ui.modal({ title: t('cal_cancel_q'), size: 'sm',
-    body: `<div class="cal-book"><p class="sub">${esc(tf('cal_cancel_msg', { name: contactName || t('lbl_contact') }))}</p><div class="field"><label class="label" for="cal-cancel-reason">${esc(t('cal_cancel_reason'))}</label><textarea class="textarea" id="cal-cancel-reason" rows="2"></textarea></div></div>`,
+    body: `<div class="cal-book"><p class="sub">${esc(tf(cly ? 'cly_cancel_msg' : 'cal_cancel_msg', { name: contactName || t('lbl_contact') }))}</p><div class="field"><label class="label" for="cal-cancel-reason">${esc(t('cal_cancel_reason'))}</label><textarea class="textarea" id="cal-cancel-reason" rows="2"></textarea></div></div>`,
     footer: `<button class="btn btn-secondary" data-close>${esc(t('btn_cancel'))}</button><button class="btn btn-danger" id="cal-cancel-go">${esc(t('cal_cancel_btn'))}</button>` });
   const go = m.el.querySelector('#cal-cancel-go');
   go.addEventListener('click', async () => {
     go.disabled = true; go.textContent = t('cal_cancel_busy');
     const reason = m.el.querySelector('#cal-cancel-reason')?.value || '';
-    const res = await api.post('/api/integrations/calcom/cancel', { activity_id: activity.id, reason });
-    if (!res || res.error) { go.disabled = false; go.textContent = t('cal_cancel_btn'); ui.toast(res?.error || t('cal_err_generic')); return; }
+    const res = await api.post(`/api/integrations/${cly ? 'calendly' : 'calcom'}/cancel`, { activity_id: activity.id, reason });
+    // several people on one Calendly meeting: nothing was cancelled; Calendly's page cancels only this booking
+    if (cly && res && res.code === 'group') { m.close(); dvCalendlyPage({ title: t('cal_cancel_q'), message: t('cly_group_msg'), url: res.cancel_url }); return; }
+    if (!res || res.error) { go.disabled = false; go.textContent = t('cal_cancel_btn'); ui.toast(cly ? clyErrorText(res) : (res?.error || t('cal_err_generic'))); return; }
     m.close();
     ui.toast(t('cal_cancel_done'));
     if (onDone) await onDone(res);
@@ -399,8 +429,8 @@ async function cancelCalcomMeeting(activity, contactName, onDone) {
 // Delete, guarded: a live meeting gets the warning with the two ways out; anything else runs `plain`
 // (the view's own confirmation and delete).
 async function dvDeleteActivityGuarded(activity, contactName, { plain, deleteOnly, afterCancel }) {
-  if (!dvIsLiveMeeting(activity)) return plain();
-  const m = ui.modal({ title: t('cal_del_q'), size: 'sm', body: `<p class="sub">${esc(t('cal_del_msg'))}</p>`,
+  if (!dvIsLiveBooking(activity)) return plain();
+  const m = ui.modal({ title: t('cal_del_q'), size: 'sm', body: `<p class="sub">${esc(t(dvIsLiveCalendly(activity) ? 'cly_del_msg' : 'cal_del_msg'))}</p>`,
     footer: `<button class="btn btn-secondary" data-close>${esc(t('btn_cancel'))}</button><button class="btn btn-secondary" data-del-only>${esc(t('cal_del_only'))}</button><button class="btn btn-danger" data-cancel-meeting>${esc(t('cal_cancel_btn'))}</button>` });
   on(m.el, 'click', '[data-del-only]', async () => { m.close(); await deleteOnly(); });
   on(m.el, 'click', '[data-cancel-meeting]', () => { m.close(); cancelCalcomMeeting(activity, contactName, afterCancel); });
@@ -408,8 +438,8 @@ async function dvDeleteActivityGuarded(activity, contactName, { plain, deleteOnl
 
 // The two icon buttons a live meeting gets in a timeline, before edit and delete.
 function dvMeetingButtons(a) {
-  if (!dvIsLiveMeeting(a)) return '';
-  return `<button class="iconbtn dd-ibtn" data-act="act-resched" data-id="${a.id}" aria-label="${esc(t('cal_resched_btn'))}" title="${esc(t('cal_resched_btn'))}">${icon('refresh')}</button><button class="iconbtn dd-ibtn" data-act="act-meeting-cancel" data-id="${a.id}" aria-label="${esc(t('cal_cancel_btn'))}" title="${esc(t('cal_cancel_btn'))}">${icon('x')}</button>`;
+  if (!dvIsLiveBooking(a)) return '';
+  return `<button class="iconbtn dd-ibtn" data-act="act-resched" data-id="${a.id}" aria-label="${esc(dvMoveLabel(a))}" title="${esc(dvMoveLabel(a))}">${icon('refresh')}</button><button class="iconbtn dd-ibtn" data-act="act-meeting-cancel" data-id="${a.id}" aria-label="${esc(t('cal_cancel_btn'))}" title="${esc(t('cal_cancel_btn'))}">${icon('x')}</button>`;
 }
 // ── the meeting link, one click away (Part 12) ─────────────────────────────
 // The link of a meeting: the first address in the entry's text (Cal.com's title, then the link on
@@ -451,6 +481,7 @@ function dvNotetakerToast(n) {
 }
 
 async function openCalcomBooking({ dealId = null, contact, onBooked, reschedule = null } = {}) {
+  if (dvIsLiveCalendly(reschedule)) return openCalendlyReschedule(reschedule);   // Calendly moves a booking on its own page
   const status = await dvCalcomStatus();
   // moving a meeting is Cal.com's (only its entries have the button); booking goes to whichever service is connected
   if (!(reschedule ? dvCalcomReady(status) : dvBookReady(status)) || !contact) { ui.toast(t('cal_status_none')); return; }

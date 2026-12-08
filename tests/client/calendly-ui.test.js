@@ -125,11 +125,15 @@ describe('the pure functions', () => {
   test('clyErrorText: every code the routes answer has its sentence; scope lists the permissions; anything else is the general line', () => {
     const routes = read('routes/calendly.js');
     const codes = new Set([...routes.matchAll(/code: '(\w+)'/g)].map(m => m[1]));
-    assert.deepEqual([...codes].sort(), ['calcom_connected', 'calendly_error', 'contact', 'event_type', 'location', 'no_email', 'no_phone', 'not_connected', 'refused', 'rejected', 'reseal', 'scope', 'start', 'token_shape', 'unreachable', 'webhook']);
+    assert.deepEqual([...codes].sort(), ['activity', 'calcom_connected', 'calendly_error', 'cancel_refused', 'cancelled', 'contact', 'event_type', 'group', 'inactive', 'location', 'no_email', 'no_link', 'no_phone', 'not_connected', 'not_found', 'past', 'refused', 'rejected', 'reseal', 'scope', 'start', 'token_shape', 'unreachable', 'webhook']);
     for (const code of codes) assert.notEqual(F.clyErrorText({ error: 'x', code, scopes: ['a'], detail: 'd' }), 'cal_err_generic', code);
     // booking from a deal or a contact (Part 4): Calendly's own no to a booking is said in its words
     assert.equal(F.clyErrorText({ error: 'x', code: 'refused', detail: 'The time is no longer available' }), 'cly_err_refused:The time is no longer available');
     assert.equal(F.clyErrorText({ error: 'x', code: 'no_email' }), 'cal_book_no_email', 'the sentence the dialog already has for it');
+    // cancelling or moving a meeting (Part 5)
+    assert.equal(F.clyErrorText({ error: 'x', code: 'cancel_refused', detail: 'You are not allowed to cancel this event' }), 'cly_err_cancel_refused:You are not allowed to cancel this event');
+    assert.deepEqual(['activity', 'not_found', 'cancelled', 'past', 'group', 'inactive', 'no_link'].map(code => F.clyErrorText({ error: 'x', code })),
+      ['cly_err_meeting', 'cly_err_meeting', 'cly_err_cancelled', 'cly_err_past', 'cly_group_msg', 'cly_err_inactive', 'cly_err_no_link']);
     assert.equal(F.clyErrorText({ error: 'x', code: 'no_phone' }), 'cly_err_no_phone');
     assert.equal(F.clyErrorText({ error: 'x', code: 'scope', scopes: ['users:read', 'webhooks:write'] }), 'cly_err_scope:users:read, webhooks:write');
     assert.equal(F.clyErrorText({ error: 'x', code: 'calendly_error', detail: 'boom' }), 'cly_err_answer:boom');

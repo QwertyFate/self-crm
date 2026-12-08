@@ -13,7 +13,13 @@
      listEventTypes(token, userUri)  GET /event_types    the account's active event types, every page
                                                          (scope event_types:read)
      createInvitee(token, { eventType, start, name, email, timezone, utmSource })   POST /invitees: a booking
-     cancelEvent(token, eventUri, { reason })           POST /scheduled_events/:uuid/cancellation
+     cancelEvent(token, eventUri, { reason })           POST /scheduled_events/:uuid/cancellation, the whole
+                                                         event (scope scheduled_events:write) → { gone }
+     getEvent(token, eventUri)       GET /scheduled_events/:uuid   does it still stand, and how many people
+                                                         are booked on it (scope scheduled_events:read)
+     getInvitee(token, inviteeUri)   GET /scheduled_events/:uuid/invitees/:uuid   one booking: does it still
+                                                         stand, and Calendly's own reschedule and cancel pages
+                                                         for it (scope scheduled_events:read)
      listAvailableTimes(token, { eventType, start, end })   GET /event_type_available_times, the free start
                                                          times of an event type (scope event_types:read)
    Every call sends Authorization: Bearer <token>, gives up after 10 s, and
@@ -200,13 +206,64 @@ function bookingLocation(type, phone, index = 0) {
   return { kind: first.kind };
 }
 
-// Cancel a scheduled event (scope scheduled_events:write). Already cancelled or gone counts as done.
+// The uuids in a Calendly URI that names a scheduled event (…/scheduled_events/EV) or one booking on it
+// (…/scheduled_events/EV/invitees/INV): { event, invitee }. An entry is named by the second kind, so the event is
+// known from it even when no event URI was kept. null for anything else.
+function refOf(uri) {
+  const m = /\/scheduled_events\/([^/?#]+)(?:\/invitees\/([^/?#]+))?\/?(?:[?#].*)?$/.exec(String(uri || ''));
+  return m ? { event: m[1], invitee: m[2] || null } : null;
+}
+// A page of Calendly's the browser may be sent to: an https address, nothing else.
+const pageOrNull = v => { const s = str(v); return s && /^https:\/\/\S+$/i.test(s) ? s : null; };
+
+// Cancel a scheduled event (scope scheduled_events:write). Calendly cancels the EVENT — for everyone booked on it —
+// and tells them itself, with the reason when given. Its own noes are a 403 "Permission Denied" whose message says
+// which (developer.calendly.com's API description, checked 2026-11-25): "Event is already canceled" counts as done,
+// like an event Calendly no longer knows (404): { gone: true }. "Event in the past" and "You are not allowed to
+// cancel this event" are thrown as they come (cancelRefusal() names them), and so is a token without the permission.
 async function cancelEvent(token, eventUri, { reason, timeoutMs } = {}) {
-  const id = uuidOf(eventUri);
-  if (!id) return true;
-  try { await clyFetch(token, '/scheduled_events/' + encodeURIComponent(id) + '/cancellation', { method: 'POST', body: reason ? { reason: String(reason).slice(0, 300) } : {}, timeoutMs }); }
-  catch (err) { if (!(err instanceof CalendlyError && (err.status === 404 || err.status === 403))) throw err; }
-  return true;
+  const ref = refOf(eventUri);
+  if (!ref) throw new CalendlyError(0, 'Calendly named no event for this booking');
+  const text = typeof reason === 'string' ? reason.trim().slice(0, 500) : '';
+  try { await clyFetch(token, '/scheduled_events/' + encodeURIComponent(ref.event) + '/cancellation', { method: 'POST', body: text ? { reason: text } : {}, timeoutMs }); }
+  catch (err) {
+    if (err instanceof CalendlyError && (err.status === 404 || cancelRefusal(err) === 'already')) return { gone: true };
+    throw err;
+  }
+  return { gone: false };
+}
+// Which of Calendly's three noes to a cancellation an error is: 'already', 'past', 'not_allowed'; null for any other
+// failure (a missing permission is a 403 too, but it carries required_scopes and another message).
+function cancelRefusal(err) {
+  if (!(err instanceof CalendlyError) || err.status !== 403 || err.scopes.length) return null;
+  const m = String(err.body?.message || err.message || '');
+  if (/already cancel/i.test(m)) return 'already';
+  if (/in the past/i.test(m)) return 'past';
+  if (/not allowed to cancel/i.test(m)) return 'not_allowed';
+  return null;
+}
+
+// The scheduled event as Calendly has it now (scope scheduled_events:read): whether it still stands, and how many
+// people are booked on it who have not cancelled — a cancellation is for all of them.
+async function getEvent(token, eventUri, { timeoutMs } = {}) {
+  const ref = refOf(eventUri);
+  if (!ref) throw new CalendlyError(0, 'Calendly named no event for this booking');
+  const json = await clyFetch(token, '/scheduled_events/' + encodeURIComponent(ref.event), { timeoutMs });
+  const r = json?.resource || {};
+  const n = r.invitees_counter?.active;
+  return { uri: str(r.uri), active: r.status !== 'canceled', invitees: Number.isFinite(n) ? n : null, start: isoOrNull(r.start_time) };
+}
+
+// One booking as Calendly has it now (scope scheduled_events:read): whether it still stands, the booking that
+// replaced it after a reschedule, and the two pages Calendly keeps for it — where the invitee moves it and where
+// they cancel it. `inviteeUri` is the URI an entry is named by.
+async function getInvitee(token, inviteeUri, { timeoutMs } = {}) {
+  const ref = refOf(inviteeUri);
+  if (!ref || !ref.invitee) throw new CalendlyError(0, 'Not a Calendly booking');
+  const json = await clyFetch(token, '/scheduled_events/' + encodeURIComponent(ref.event) + '/invitees/' + encodeURIComponent(ref.invitee), { timeoutMs });
+  const r = json?.resource || {};
+  return { uri: str(r.uri), eventUri: str(r.event), active: r.status !== 'canceled', rescheduled: r.rescheduled === true, newInvitee: str(r.new_invitee),
+    rescheduleUrl: pageOrNull(r.reschedule_url), cancelUrl: pageOrNull(r.cancel_url) };
 }
 
 // ── the webhook (Part 2) ─────────────────────────────────────────────────────
@@ -306,7 +363,7 @@ function inviteeToActivity(b, zone) {
 }
 
 module.exports = {
-  CalendlyError, isTokenShaped, getMe, listEventTypes, listAvailableTimes, createInvitee, bookingLocation, placeName, cancelEvent, normaliseLocations,
+  CalendlyError, isTokenShaped, getMe, listEventTypes, listAvailableTimes, createInvitee, bookingLocation, placeName, cancelEvent, cancelRefusal, getEvent, getInvitee, refOf, normaliseLocations,
   uuidOf, createWebhook, deleteWebhook, signatureHeader, verifySignature, parseInvitee, inviteeToActivity,
   WEBHOOK_EVENTS, SIGNATURE_TOLERANCE_S,
 };

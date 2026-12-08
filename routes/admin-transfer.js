@@ -37,6 +37,11 @@
                                          not_included, warnings } } · the check's refusals · 409 blocked +
                                          blockers: [string] (nothing was written)
      GET  /workspaces/imports            the record: what was brought in, newest first (50)
+     GET  /backup                        the WHOLE database as one .tar.gz (DATABASE_BACKUP_CHANGES Part 1,
+                                         2026-11-26; what is in it and why: utils/database-backup.js). Only reads,
+                                         in one snapshot; read completely before the first byte is sent; no-store
+                                         like the export — it holds every password hash and every sealed key.
+                                         One at a time: 409 { error, code: 'busy' } while another is being made.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 const express      = require('express');
@@ -48,6 +53,38 @@ const requireAdmin = require('../middleware/admin-auth');
 const { tarStream } = require('../utils/tar');
 const { readWorkspace, bundleEntries, bundleFileName } = require('../utils/workspace-export');
 const importer = require('../utils/workspace-import');
+const { readDatabase, backupEntries, backupFileName } = require('../utils/database-backup');
+
+// The whole database. A backup reads every row into memory, so a second click (or a second admin) waits its turn
+// instead of doubling that.
+let backupRunning = false;
+router.get('/backup', requireAdmin, async (req, res, next) => {
+  if (backupRunning) return res.status(409).json({ error: 'A backup is already being made. Try again in a moment.', code: 'busy' });
+  backupRunning = true;
+  try {
+    let backup;
+    try {
+      backup = await readDatabase(pool);
+    } catch (e) { return next(e); }
+
+    const { tables, rows } = backup.manifest;
+    res.set({
+      'Content-Type':        'application/gzip',
+      'Content-Disposition': `attachment; filename="${backupFileName(backup)}"`,
+      'Cache-Control':       'no-store',
+    });
+    try {
+      await pipeline(tarStream(backupEntries(backup)), zlib.createGzip(), res);
+    } catch (e) {
+      return res.destroy(e);   // the headers are sent; a cut-off download is the only signal left
+    }
+    // Logged only once the whole file has gone out: a client that hangs up half-way got no backup, and the line
+    // must not say it did. (The database was read either way; this says a backup was DELIVERED.)
+    console.log(`[backup] the database was backed up: ${tables.length} tables, ${rows} rows`);
+  } finally {
+    backupRunning = false;
+  }
+});
 
 router.get('/workspaces/:id/export', requireAdmin, async (req, res, next) => {
   const id = Number(req.params.id);

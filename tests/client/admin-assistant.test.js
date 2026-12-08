@@ -16,16 +16,19 @@ const block  = inline.slice(inline.indexOf('ASSISTANT (ASSISTANT_CHANGES'), inli
 const count = (src, needle) => src.split(needle).length - 1;
 const line = name => { const m = inline.match(new RegExp(`^    const ${name} = .*$`, 'm')); assert.ok(m, name); return m[0]; };
 
-const NAMES = ['assistantFetch', 'assistantDuration', 'assistantWait', 'assistantBoxName', 'assistantLines', 'renderAssistantStatus', 'renderAssistantSaid', 'renderAssistantActions', 'renderAssistantStep',
+const NAMES = ['assistantFetch', 'assistantDuration', 'assistantWait', 'assistantBoxName', 'assistantLines', 'assistantModels', 'assistantPick', 'renderAssistantStatus', 'renderAssistantModels', 'renderAssistantGoes', 'pickAssistantModel', 'renderAssistantSaid', 'renderAssistantActions', 'renderAssistantStep',
   'renderAssistantCard', 'renderAssistantEntry', 'renderAssistantEntries', 'renderAssistantChats', 'renderAssistantMade', 'drawAssistant', 'assistantPut', 'loadAssistant', 'loadAssistantMade', 'refreshAssistantChats',
   'newAssistantChat', 'openAssistantChat', 'assistantKey', 'askAssistant', 'actOnAssistantProposal', 'createAssistantProposal', 'undoAssistantProposal'];
 const F = loadFns('public/admin.html', NAMES, {
-  state: { assistantInfo: null, assistantChat: null, assistantEntries: [], assistantBusy: false, assistantMade: [], assistantMadeError: '', assistantSaid: {}, assistantActing: [] },
+  state: { assistantInfo: null, assistantChat: null, assistantEntries: [], assistantBusy: false, assistantMade: [], assistantMadeError: '', assistantSaid: {}, assistantActing: [], assistantModel: null },
   extra: [sliceFn(inline, 'esc', 'admin.html'), sliceFn(inline, 'fmtVisitTime', 'admin.html'), inline.match(/^    const ASSISTANT_EXAMPLES = \[[\s\S]*?^    \];/m)[0], line('assistantMax'), line('assistantId'), line('assistantSay'),
     `const API_BASE = '/api/admin';
      const document = { getElementById: id => (document._els[id] ||= { innerHTML: '', textContent: '', value: '', disabled: false, style: {}, scrollTop: 0, scrollHeight: 999, classList: { remove(c) { document._els[id].removed = c; } } }), _els: {} };
      const __asked = [];
      let __answers = {}, __confirm = true;
+     // this browser's own memory: __store.broken makes every use of it throw (a private window, blocked site data)
+     const __store = { kept: {}, broken: false };
+     const localStorage = { getItem(k) { if (__store.broken) throw new Error('blocked'); return k in __store.kept ? __store.kept[k] : null; }, setItem(k, v) { if (__store.broken) throw new Error('blocked'); __store.kept[k] = String(v); } };
      function confirm(text) { __asked.push(['confirm', text]); return __confirm; }
      async function fetch(url, init) {
        const method = (init && init.method) || 'GET';
@@ -38,14 +41,17 @@ const F = loadFns('public/admin.html', NAMES, {
        return { status: 200, json: async () => a };
      }
      function __set2(k, v) { if (k === 'answers') __answers = v; else if (k === 'confirm') __confirm = v; }
-     function __state() { return { assistantInfo, assistantChat, assistantEntries, assistantBusy, assistantMade, assistantMadeError, assistantSaid, assistantActing }; }
-     function __reset() { document._els = {}; __asked.length = 0; __answers = {}; __confirm = true; assistantInfo = null; assistantChat = null; assistantEntries = []; assistantBusy = false; assistantMade = []; assistantMadeError = ''; assistantSaid = {}; assistantActing = []; }`].join('\n'),
-  expose: ['document', '__asked', '__set2', '__state', '__reset', 'ASSISTANT_EXAMPLES', 'assistantMax', 'assistantId', 'assistantSay', 'fmtVisitTime'],
+     function __state() { return { assistantInfo, assistantChat, assistantEntries, assistantBusy, assistantMade, assistantMadeError, assistantSaid, assistantActing, assistantModel }; }
+     function __reset() { document._els = {}; __asked.length = 0; __answers = {}; __confirm = true; __store.kept = {}; __store.broken = false; assistantModel = null; assistantInfo = null; assistantChat = null; assistantEntries = []; assistantBusy = false; assistantMade = []; assistantMadeError = ''; assistantSaid = {}; assistantActing = []; }`].join('\n'),
+  expose: ['document', '__asked', '__set2', '__state', '__reset', '__store', 'ASSISTANT_EXAMPLES', 'assistantMax', 'assistantId', 'assistantSay', 'fmtVisitTime'],
 });
 const el = id => F.document._els[id];
 const HOSTILE = '<img src=x onerror="alert(1)"> "q" \'s\' &';
 const SAFE = '&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &quot;q&quot; &#39;s&#39; &amp;';
 const READY = (more = {}) => ({ configured: true, model: 'claude-opus-5-5', max_text: 4000, chats: [], ...more });
+// the models a server with both keys names (two of each maker are enough here)
+const MODELS = [{ id: 'claude-opus-5-5', label: 'Claude Opus 5.5', provider: 'anthropic', provider_name: 'Anthropic' }, { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'anthropic', provider_name: 'Anthropic' },
+  { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro', provider: 'deepseek', provider_name: 'DeepSeek' }, { id: 'deepseek-flash', label: 'DeepSeek Flash', provider: 'deepseek', provider_name: 'DeepSeek' }];
 const PROPOSAL = (more = {}) => ({ id: 12, chat_id: 3, workspace_id: 7, workspace_name: 'Müller & Söhne', name: 'Welcome new leads', asked: 'Make a welcome workflow', explain: 'Greets every new lead\nand follows up.', status: 'proposed',
   flow_id: null, created_at: '2026-11-24T10:00:00.000Z', made_at: null, undone_at: null, notes: ['Gmail is not connected in this workspace.'],
   start: { label: 'Start', explain: 'When a lead comes in through "Website".', settings: { trigger: 'lead', webhook_ids: [70] }, next: 'mail1' },
@@ -77,8 +83,12 @@ describe('the tab', () => {
   });
   test('one line always says what it can do and what it cannot', () => {
     const text = panel.replace(/\s+/g, ' ');
-    assert.match(text, /It can look at how a workspace is set up and propose a workflow for it\. It cannot delete, change or switch on anything: a workflow is made only when you press "Create", and it is made switched off\./);
+    // Part 2 (2026-11-25): it also reads what is in a workspace; what it can add is still a workflow, by the admin's click
+    assert.match(text, /It can look at how a workspace is set up, read what is in it \(contacts, deals, notes, tasks, calls, the workflows' records and the other tables of that workspace\) and propose a workflow for it\. It cannot delete or change anything and cannot switch anything on: the one thing it can add is a workflow, made only when you press "Create", and made switched off\./);
     assert.ok(panel.indexOf('It cannot delete') < panel.indexOf('id="as-status"'), 'above everything that is loaded, so it stands there whatever is loaded');
+    // Part 3 (2026-11-27): it leaves for the maker of the model that answers, and the conversation is a file on this server
+    assert.match(text, /<p class="prov-hint" id="as-privacy"> What it reads from a workspace to answer you — customer names, email addresses, phone numbers, notes — is sent to the maker of the model that answers \(Anthropic or DeepSeek: named beside the model below\), and stays in the conversation, which is kept in a file on this server\. Keys, tokens and password hashes are never read\. <\/p>/, 'said plainly: what is read leaves the server');
+    assert.ok(panel.indexOf('id="as-privacy"') < panel.indexOf('id="as-status"'), 'and said before anything can be asked');
     assert.match(text, /"Undo" takes a workflow away again while nobody has switched it on or changed it in the workspace; "Create again" makes it once more\./);
     assert.doesNotMatch(panel, /type="password"|api[_ ]key value/i, 'no place to type a key: it belongs into the server\'s .env');
   });
@@ -88,10 +98,14 @@ describe('is the assistant set up', () => {
   test('could not be loaded (with why), not set up (naming the line of .env), ready (naming the model, as text)', () => {
     assert.equal(F.renderAssistantStatus(null), '<span class="prov-badge off">Could not be loaded</span>');
     assert.equal(F.renderAssistantStatus(null, HOSTILE), `<span class="prov-badge off">Could not be loaded</span> <span class="prov-hint">${SAFE}</span>`);
-    assert.equal(F.renderAssistantStatus({ configured: false, model: 'claude-opus-5-5' }), '<span class="prov-badge off">Not set up</span> <span class="prov-hint">ANTHROPIC_API_KEY is not in the server\'s .env yet. Add it and restart the server.</span>');
-    const ready = F.renderAssistantStatus(READY({ model: '<b>m</b>' }));
-    assert.match(ready, /^<span class="prov-badge yes">Ready<\/span> <span class="prov-hint">Model <code>&lt;b&gt;m&lt;\/b&gt;<\/code>\. /);
-    assert.match(ready, /An order goes to Anthropic together with what the assistant looks up for it: how workspaces are set up, never their contacts or deals\./);
+    assert.equal(F.renderAssistantStatus({ configured: false, model: 'claude-opus-5-5' }), '<span class="prov-badge off">Not set up</span> <span class="prov-hint">Neither ANTHROPIC_API_KEY (Claude) nor DEEPSEEK_API_KEY (DeepSeek) is in the server\'s .env yet. Add one of them, or both, and restart the server.</span>');
+    // Part 3: ready names the makers that are set up — and the one that is not, with the line of .env it needs
+    const PAID = 'Every order is a paid request to the maker of the model it goes to.';
+    assert.equal(F.renderAssistantStatus(READY({ models: MODELS })), `<span class="prov-badge yes">Ready</span> <span class="prov-hint">Set up: Anthropic and DeepSeek. ${PAID}</span>`);
+    assert.equal(F.renderAssistantStatus(READY({ models: MODELS.slice(0, 2) })), `<span class="prov-badge yes">Ready</span> <span class="prov-hint">Set up: Anthropic. DeepSeek is not: DEEPSEEK_API_KEY is not in the server&#39;s .env. ${PAID}</span>`);
+    assert.equal(F.renderAssistantStatus(READY({ models: MODELS.slice(2) })), `<span class="prov-badge yes">Ready</span> <span class="prov-hint">Set up: DeepSeek. Anthropic is not: ANTHROPIC_API_KEY is not in the server&#39;s .env. ${PAID}</span>`);
+    assert.match(F.renderAssistantStatus(READY({ models: [{ id: 'x', label: 'X', provider: 'p', provider_name: HOSTILE }] })), new RegExp(`Set up: ${SAFE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.`), 'a maker\'s name is text');
+    assert.doesNotMatch(F.renderAssistantStatus(READY({ models: MODELS })), /never their contacts or deals/, 'the sentence from before it read a workspace\'s data is gone');
   });
 });
 
@@ -599,6 +613,144 @@ describe('an earlier conversation, and a new one', () => {
   });
 });
 
+// ── Part 3 (2026-11-27): the model an order goes to — Claude's or DeepSeek's, by the keys the server has ──────────
+describe('Part 3: the model of an order', () => {
+  const ASK = 'POST /api/admin/assistant/ask';
+  const say = text => { F.document.getElementById('as-text').value = text; };
+  test('the tab has one list of models under the input, with where an order goes beside it — and says that the conversation goes on', () => {
+    for (const id of ['as-model', 'as-goes']) assert.equal(count(panel, `id="${id}"`), 1, id);
+    assert.match(panel, /<label for="as-model">Model<\/label>\s+<select id="as-model" onchange="pickAssistantModel\(this\.value\)"><\/select>\s+<span class="prov-hint" id="as-goes" style="margin:0"><\/span>/);
+    assert.ok(panel.indexOf('id="as-send"') < panel.indexOf('id="as-model"') && panel.indexOf('id="as-model"') < panel.indexOf('id="as-chats"'), 'with the input, inside the conversation\'s section');
+    assert.match(panel.replace(/\s+/g, ' '), /The model can be changed between orders\. The conversation goes on: the next model is told what was said and looked up before\./);
+    assert.doesNotMatch(panel, /<option/, 'no model is written into the page: the server names them');
+    assert.match(html, /#as-model \{[^}]*max-width: 100%;/, 'the list never pushes a narrow page wide');
+  });
+  test('only whole entries of the server\'s list are models', () => {
+    assert.deepEqual(F.assistantModels(READY({ models: MODELS })), MODELS);
+    assert.deepEqual(F.assistantModels(READY({ models: [null, 5, 'x', {}, { id: '', label: 'A', provider_name: 'B' }, { id: 7, label: 'A', provider_name: 'B' }, { id: 'a', provider_name: 'B' }, { id: 'a', label: 'A' }, MODELS[2]] })), [MODELS[2]]);
+    for (const none of [null, undefined, {}, READY(), READY({ models: 'x' }), READY({ models: {} })]) assert.deepEqual(F.assistantModels(none), []);
+  });
+  test('the model the next order goes to: the one chosen here while the server can ask it — else the server\'s own — else the first it names', () => {
+    const info = READY({ models: MODELS });
+    assert.equal(F.assistantPick(info, 'deepseek-flash').id, 'deepseek-flash');
+    assert.equal(F.assistantPick(info, null).id, 'claude-opus-5-5', 'nothing chosen: the server\'s own');
+    assert.equal(F.assistantPick(READY({ model: 'deepseek-flash', models: MODELS }), null).id, 'deepseek-flash', '… wherever in the list the server\'s own stands');
+    assert.equal(F.assistantPick(READY({ model: 'deepseek-flash', models: MODELS }), 'claude-haiku-5-5').id, 'claude-haiku-5-5', 'and the choice made here goes before it');
+    assert.equal(F.assistantPick(info, 'a-model-that-is-gone').id, 'claude-opus-5-5', 'a choice the server can no longer ask is not used');
+    assert.equal(F.assistantPick(READY({ model: 'deepseek-v4-pro', models: MODELS.slice(2) }), 'claude-opus-5-5').id, 'deepseek-v4-pro', 'Claude\'s key is gone: DeepSeek');
+    assert.equal(F.assistantPick(READY({ model: 'something else', models: MODELS }), null).id, 'claude-opus-5-5', 'the first of the list');
+    for (const none of [null, READY(), READY({ models: [] })]) assert.equal(F.assistantPick(none, 'claude-opus-5-5'), null);
+  });
+  test('the list: the models under the name of their maker, the one the next order goes to selected — every word as text', () => {
+    assert.equal(F.renderAssistantModels(READY({ models: MODELS }), 'deepseek-flash'),
+      '<optgroup label="Anthropic"><option value="claude-opus-5-5">Claude Opus 5.5</option><option value="claude-haiku-5-5">Claude Haiku 5.5</option></optgroup>'
+      + '<optgroup label="DeepSeek"><option value="deepseek-v4-pro">DeepSeek V4 Pro</option><option value="deepseek-flash" selected>DeepSeek Flash</option></optgroup>');
+    assert.equal(count(F.renderAssistantModels(READY({ models: MODELS }), null), ' selected'), 1);
+    assert.match(F.renderAssistantModels(READY({ models: MODELS }), null), /<option value="claude-opus-5-5" selected>/);
+    assert.equal(F.renderAssistantModels(READY({ models: MODELS.slice(2) }), null), '<optgroup label="DeepSeek"><option value="deepseek-v4-pro">DeepSeek V4 Pro</option><option value="deepseek-flash">DeepSeek Flash</option></optgroup>'.replace('"deepseek-v4-pro">', '"deepseek-v4-pro" selected>'), 'only DeepSeek\'s key: only DeepSeek\'s models');
+    assert.equal(F.renderAssistantModels(READY({ model: 'x', models: [{ id: HOSTILE, label: HOSTILE, provider: 'p', provider_name: HOSTILE }] }), null), `<optgroup label="${SAFE}"><option value="${SAFE}" selected>${SAFE}</option></optgroup>`);
+    assert.equal(F.renderAssistantModels(READY(), null), '');
+  });
+  test('where an order goes is said beside the list: the maker of the chosen model — and for DeepSeek, where that company is', () => {
+    assert.equal(F.renderAssistantGoes(MODELS[0]), 'The order, and the customer data the assistant reads for it, are sent to Anthropic.');
+    assert.equal(F.renderAssistantGoes(MODELS[3]), 'The order, and the customer data the assistant reads for it, are sent to DeepSeek, a company in China.');
+    assert.equal(F.renderAssistantGoes({ id: 'x', label: 'X', provider: 'p', provider_name: HOSTILE }), `The order, and the customer data the assistant reads for it, are sent to ${SAFE}.`);
+    assert.equal(F.renderAssistantGoes(null), '');
+  });
+  test('drawn: the list with the server\'s own model selected and its maker named; locked while an order runs and while nothing is set up', () => {
+    open({ models: MODELS }); F.drawAssistant();
+    assert.match(el('as-model').innerHTML, /<option value="claude-opus-5-5" selected>/);
+    assert.deepEqual([el('as-goes').innerHTML, el('as-model').disabled], ['The order, and the customer data the assistant reads for it, are sent to Anthropic.', false]);
+    F.__set('assistantBusy', true); F.drawAssistant();
+    assert.equal(el('as-model').disabled, true, 'the model of an order that runs cannot be changed');
+    open({ configured: false, models: [] }); F.drawAssistant();
+    assert.deepEqual([el('as-model').innerHTML, el('as-goes').innerHTML, el('as-model').disabled], ['', '', true]);
+  });
+  test('a model is chosen: the list and the sentence follow, this browser remembers it — and nothing is asked of the server', () => {
+    open({ models: MODELS }); F.drawAssistant();
+    F.pickAssistantModel('deepseek-v4-pro');
+    assert.equal(F.__state().assistantModel, 'deepseek-v4-pro');
+    assert.match(el('as-model').innerHTML, /<option value="deepseek-v4-pro" selected>/);
+    assert.equal(el('as-goes').innerHTML, 'The order, and the customer data the assistant reads for it, are sent to DeepSeek, a company in China.');
+    assert.deepEqual([F.__store.kept, F.__asked], [{ 'assistant-model': 'deepseek-v4-pro' }, []]);
+    for (const none of ['', null, undefined, 5]) { F.pickAssistantModel(none); assert.equal(F.__state().assistantModel, null, String(none)); }
+    assert.deepEqual(F.__store.kept, { 'assistant-model': 'deepseek-v4-pro' }, 'nothing is remembered for no choice');
+  });
+  test('a browser that keeps nothing (a private window): the choice still holds while the page is open, and nothing throws', async () => {
+    open({ models: MODELS }); F.__store.broken = true;
+    F.pickAssistantModel('deepseek-flash');
+    assert.equal(F.__state().assistantModel, 'deepseek-flash');
+    assert.match(el('as-model').innerHTML, /<option value="deepseek-flash" selected>/);
+    F.__reset(); F.__store.broken = true;
+    F.__set2('answers', { 'GET /api/admin/assistant': READY({ models: MODELS }), 'GET /api/admin/assistant/proposals': { proposals: [] } });
+    await F.loadAssistant();
+    assert.deepEqual([F.__state().assistantModel, /<option value="claude-opus-5-5" selected>/.test(el('as-model').innerHTML)], [null, true], 'the server\'s own model then');
+  });
+  test('the tab is opened: the model chosen last time in this browser is the chosen one again — unless the server can no longer ask it', async () => {
+    F.__reset(); F.__store.kept = { 'assistant-model': 'deepseek-flash' };
+    F.__set2('answers', { 'GET /api/admin/assistant': READY({ models: MODELS }), 'GET /api/admin/assistant/proposals': { proposals: [] } });
+    await F.loadAssistant();
+    assert.equal(F.__state().assistantModel, 'deepseek-flash');
+    assert.match(el('as-model').innerHTML, /<option value="deepseek-flash" selected>/);
+    assert.match(el('as-goes').innerHTML, /DeepSeek, a company in China\.$/);
+    // DeepSeek's key was taken out of .env since: the list has Claude's only, and the server's own is the one
+    F.__reset(); F.__store.kept = { 'assistant-model': 'deepseek-flash' };
+    F.__set2('answers', { 'GET /api/admin/assistant': READY({ models: MODELS.slice(0, 2) }), 'GET /api/admin/assistant/proposals': { proposals: [] }, [ASK]: { chat_id: 8, reply: 'ok', model: 'Claude Opus 5.5', looked_at: [], proposals: [] } });
+    await F.loadAssistant();
+    assert.match(el('as-model').innerHTML, /<option value="claude-opus-5-5" selected>/);
+    assert.doesNotMatch(el('as-model').innerHTML, /deepseek/);
+    say('hi'); await F.askAssistant();
+    assert.deepEqual(F.__asked.find(a => a[0] === 'POST'), ['POST', '/api/admin/assistant/ask', { chat_id: null, text: 'hi', model: 'claude-opus-5-5' }], 'the order goes to a model the server can ask');
+    // a choice made while the page is open is not replaced by what the browser remembered
+    F.pickAssistantModel('claude-haiku-5-5'); F.__store.kept = { 'assistant-model': 'claude-opus-5-5' };
+    await F.loadAssistant();
+    assert.equal(F.__state().assistantModel, 'claude-haiku-5-5');
+  });
+  test('an order names the chosen model; while it runs "Working…" says which model has it; the answer says who answered', async () => {
+    open({ models: MODELS }); F.pickAssistantModel('deepseek-v4-pro');
+    let answer; const waiting = new Promise(r => { answer = r; });
+    F.__set2('answers', { [ASK]: () => waiting, 'GET /api/admin/assistant': READY({ models: MODELS }) });
+    say('Which workspaces are there?');
+    const done = F.askAssistant();
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(F.__asked, [['POST', '/api/admin/assistant/ask', { chat_id: null, text: 'Which workspaces are there?', model: 'deepseek-v4-pro' }]]);
+    assert.match(el('as-entries').innerHTML, /<div class="as-who">Assistant<span class="as-by">DeepSeek V4 Pro<\/span><\/div><span class="prov-hint">Working…/);
+    assert.equal(el('as-model').disabled, true);
+    answer({ chat_id: 8, reply: 'Two.', model: 'DeepSeek V4 Pro', looked_at: [], proposals: [] });
+    await done;
+    assert.deepEqual(F.__state().assistantEntries, [{ role: 'you', text: 'Which workspaces are there?' }, { role: 'assistant', text: 'Two.', looked_at: [], proposals: [], model: 'DeepSeek V4 Pro' }]);
+    assert.match(el('as-entries').innerHTML, /<div class="as-who">Assistant<span class="as-by">DeepSeek V4 Pro<\/span><\/div><div class="as-text">Two\.<\/div>/);
+    assert.equal(el('as-model').disabled, false);
+  });
+  test('the model is changed between two orders: the SAME conversation goes on, the next order names the other model', async () => {
+    open({ models: MODELS });
+    F.__set2('answers', { [ASK]: { chat_id: 8, reply: 'One.', model: 'Claude Opus 5.5', looked_at: [], proposals: [] }, 'GET /api/admin/assistant': READY({ models: MODELS }) });
+    say('first'); await F.askAssistant();
+    F.pickAssistantModel('deepseek-flash');
+    assert.deepEqual([F.__state().assistantChat, F.__state().assistantEntries.length], [8, 2], 'choosing a model begins no new conversation and takes nothing from view');
+    F.__set2('answers', { [ASK]: { chat_id: 8, reply: 'Two.', model: 'DeepSeek Flash', looked_at: [], proposals: [] }, 'GET /api/admin/assistant': READY({ models: MODELS }) });
+    say('second'); await F.askAssistant();
+    assert.deepEqual(F.__asked.filter(a => a[0] === 'POST').map(a => a[2]), [{ chat_id: null, text: 'first', model: 'claude-opus-5-5' }, { chat_id: 8, text: 'second', model: 'deepseek-flash' }]);
+    assert.deepEqual(F.__state().assistantEntries.map(e => [e.role, e.model]), [['you', undefined], ['assistant', 'Claude Opus 5.5'], ['you', undefined], ['assistant', 'DeepSeek Flash']]);
+  });
+  test('a turn says which model answered it — as text, and only the assistant\'s; a turn that names none says "Assistant" alone', () => {
+    assert.equal(F.renderAssistantEntry({ role: 'assistant', text: 'x', model: 'Claude Opus 5.5' }), '<div class="as-entry as-assistant"><div class="as-who">Assistant<span class="as-by">Claude Opus 5.5</span></div><div class="as-text">x</div></div>');
+    assert.equal(F.renderAssistantEntry({ role: 'assistant', text: 'x', model: HOSTILE }), `<div class="as-entry as-assistant"><div class="as-who">Assistant<span class="as-by">${SAFE}</span></div><div class="as-text">x</div></div>`);
+    assert.equal(F.renderAssistantEntry({ role: 'you', text: 'x', model: 'Claude Opus 5.5' }), '<div class="as-entry as-you"><div class="as-who">You</div><div class="as-text">x</div></div>');
+    for (const none of ['', null, undefined, 5, {}, ['Claude']]) assert.equal(F.renderAssistantEntry({ role: 'assistant', text: 'x', model: none }), '<div class="as-entry as-assistant"><div class="as-who">Assistant</div><div class="as-text">x</div></div>', String(none));
+    assert.match(F.renderAssistantEntries([], true, HOSTILE), new RegExp(`^<div class="as-entry as-assistant"><div class="as-who">Assistant<span class="as-by">${SAFE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</span></div>`));
+    assert.match(F.renderAssistantEntries([], true, ''), /^<div class="as-entry as-assistant"><div class="as-who">Assistant<\/div>/);
+  });
+  test('an answer that names no model, or something that is no text, adds none to its turn', async () => {
+    for (const model of [undefined, '', 5, null, { label: 'x' }]) {
+      open({ models: MODELS });
+      F.__set2('answers', { [ASK]: { chat_id: 8, reply: 'ok', model, looked_at: [], proposals: [] }, 'GET /api/admin/assistant': READY({ models: MODELS }) });
+      say('hi'); await F.askAssistant();
+      assert.deepEqual(F.__state().assistantEntries[1], { role: 'assistant', text: 'ok', looked_at: [], proposals: [] }, String(model));
+    }
+  });
+});
+
 describe('the lines that make it so', () => {
   test('every value that is put into the page goes through esc, or is one of the console\'s own', () => {
     // Every ${…} of the functions that build HTML, at every depth. A hole that itself holds a template only chooses
@@ -606,8 +758,10 @@ describe('the lines that make it so', () => {
     // hole is escaped, a number, or something the console itself wrote.
     const LEAF = [/^esc\(/, /^id$/, /^assistantId\(c\.id\)$/, /^locked$/, /^undone$/, /^where$/, /^looked$/, /^cards$/, /^asked\(p\)$/, /^renderAssistant(Actions|Said|Step)\(p(, \w+)?\)$/, /^renderAssistantStep\(p, s\)$/,
       /^start \? renderAssistantStep\(p, start\) : ''$/, /^steps\.map\(s => renderAssistantStep\(p, s\)\)\.join\(''\)$/, /^assistantLines\(p, box\)\.map\(esc\)\.join\('<br>'\)$/, /^busy \? ' disabled' : ''$/,
-      /^assistantId\(c\.id\) === open \? ' btn-primary' : ''$/, /^you \? 'as-you' : 'as-assistant'$/, /^you \? 'You' : 'Assistant'$/, /^renderAssistantActions\(p\)$/, /^renderAssistantSaid\(p\)$/];
+      /^assistantId\(c\.id\) === open \? ' btn-primary' : ''$/, /^you \? 'as-you' : 'as-assistant'$/, /^you \? 'You' : 'Assistant'$/, /^renderAssistantActions\(p\)$/, /^renderAssistantSaid\(p\)$/,
+      /^by$/, /^pick && m\.id === pick\.id \? ' selected' : ''$/];   // Part 3: the model that answered (escaped where it is made), and the chosen one of the list
     const CHOOSES = [/^[^`$]*\? `[\s\S]*` : ''$/, /^[^`$]*\.map\(\w+ => `[\s\S]*`\)\.join\(''\)$/];
+    for (const made of ["const by = !you && typeof e.model === 'string' && e.model ? `<span class=\"as-by\">${esc(e.model)}</span>` : '';", "const by = typeof working === 'string' && working ? `<span class=\"as-by\">${esc(working)}</span>` : '';"]) assert.equal(count(block, made), 1, made);
     const holesOf = src => {
       const out = []; const stack = [];
       for (let i = 0; i < src.length; i++) {
@@ -617,7 +771,7 @@ describe('the lines that make it so', () => {
       }
       return out;
     };
-    const builders = ['renderAssistantStatus', 'renderAssistantSaid', 'renderAssistantActions', 'renderAssistantStep', 'renderAssistantCard', 'renderAssistantEntry', 'renderAssistantEntries', 'renderAssistantChats', 'renderAssistantMade'];
+    const builders = ['renderAssistantStatus', 'renderAssistantModels', 'renderAssistantSaid', 'renderAssistantActions', 'renderAssistantStep', 'renderAssistantCard', 'renderAssistantEntry', 'renderAssistantEntries', 'renderAssistantChats', 'renderAssistantMade'];
     let leaves = 0;
     for (const name of builders) {
       const src = sliceFn(inline, name, 'admin.html');
@@ -634,13 +788,15 @@ describe('the lines that make it so', () => {
   });
   test('the answer is put into the page as text only: no place of the tab turns it into markup', () => {
     const assigned = [...block.matchAll(/\.innerHTML = (.*)$/gm)].map(m => m[1]);
-    for (const right of assigned) assert.match(right, /^(renderAssistant(Status|Entries|Chats|Made)\(|text \? `<div class="message error" style="display:block; margin-bottom:12px">\$\{esc\(text\)\}<\/div>` : '')/, right.slice(0, 80));
+    for (const right of assigned) assert.match(right, /^(renderAssistant(Status|Entries|Chats|Made|Models|Goes)\(|text \? `<div class="message error" style="display:block; margin-bottom:12px">\$\{esc\(text\)\}<\/div>` : '')/, right.slice(0, 80));
     assert.doesNotMatch(block, /\bmarked\(|DOMParser|insertAdjacentHTML|document\.write|\beval\(/);
-    assert.equal(count(block, '.innerHTML = '), 5, 'the status, the turns, the conversations, the list, and what is said');
+    assert.equal(count(block, '.innerHTML = '), 7, 'the status, the turns, the conversations, the list, and what is said — and, since Part 3, the models and where an order goes');
+    assert.match(sliceFn(inline, 'renderAssistantGoes', 'admin.html'), /return esc\('The order, and the customer data the assistant reads for it, are sent to ' \+ where \+ '\.'\);/, 'the maker\'s name is escaped with the sentence');
   });
   test('the state the tab keeps, and that an order names the conversation it belongs to', () => {
     for (const decl of ['let assistantInfo = null;', 'let assistantChat = null;', 'let assistantEntries = [];', 'let assistantBusy = false;', 'let assistantMade = [];', 'let assistantSaid = {};', 'let assistantActing = [];']) assert.equal(count(inline, `    ${decl}`), 1, decl);
-    assert.match(block, /assistantFetch\('POST', '\/assistant\/ask', \{ chat_id: assistantChat, text \}\)/);
+    assert.equal(count(inline, '    let assistantModel = null;'), 1);
+    assert.match(block, /assistantFetch\('POST', '\/assistant\/ask', \{ chat_id: assistantChat, text, \.\.\.\(pick \? \{ model: pick\.id \} : \{\}\) \}\)/, 'and, since Part 3, the model it goes to');
     assert.match(block, /assistantChat = assistantId\(data && data\.chat_id\) \|\| assistantChat;\s+\/\/ a refused order whose look-ups were kept names its conversation\n\s+if \(assistantChat\) \{/, 'the conversation a refusal names is taken before it is decided whether there is one to read again');
     assert.match(block, /entries\.scrollTop = entries\.scrollHeight;/, 'the newest turn is the one in view');
   });

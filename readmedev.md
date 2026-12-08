@@ -176,6 +176,10 @@ Every variable the code actually reads (grep `process.env`), grouped by what bre
 | `CALCOM_ENCRYPTION_KEY` | [utils/calcom.js](utils/calcom.js) | no | Seals the workspace's Cal.com API key at rest; falls back to `SESSION_SECRET` (rotating either makes stored keys unreadable: connect again) |
 | `CALCOM_API_URL` | [utils/calcom.js](utils/calcom.js) | no | A self-hosted Cal.com API base ending in `/v2`; default `https://api.cal.com/v2` |
 | `BASE_URL` | [routes/auth.js](routes/auth.js) | no | Reset links fall back to `http://localhost:$PORT` |
+| `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY` | [utils/assistant.js](utils/assistant.js) | for the console's Assistant | One key each for Claude and for DeepSeek — set one or both. The tab offers the models of every maker whose key is set; neither set: the tab says "Not set up" |
+| `ASSISTANT_MODEL` | [utils/assistant.js](utils/assistant.js) | no | The model an order goes to when it names none: `claude-opus-5-5`, or `deepseek-v4-pro` where only DeepSeek's key is set |
+| `ASSISTANT_DIR` | [utils/assistant-store.js](utils/assistant-store.js) | no | The folder the Assistant's conversations are kept in, one JSON file each; default `data/assistant` in the app's folder (in `.gitignore`; `package.json` tells nodemon not to restart on it) |
+| `DEEPSEEK_BASE_URL` | [utils/assistant.js](utils/assistant.js) | no | Another address for DeepSeek's API (a proxy, a stand-in); default `https://api.deepseek.com/anthropic` |
 | `ENGINE_ALLOW_PRIVATE_URLS` | [routes/engine.js](routes/engine.js) | dev only | `=1` lets the Engine URL point at localhost/private IPs (SSRF guard off) |
 | `TEST_APP_ROOT` | [tests/helpers/load-route.js](tests/helpers/load-route.js) | no | Points the tests at a mirror of the app, for baseline-first runs |
 
@@ -207,7 +211,7 @@ storage.js           Supabase Storage upload/delete, bucket "task-attachments"
 
 middleware/
   auth.js            session → req.userId / req.workspaceId / req.userRole / req.userTimezone. Read it.
-  admin-auth.js      requireAdmin — the platform gate, shared by the two /api/admin routers: the console's
+  admin-auth.js      requireAdmin — the platform gate, shared by every /api/admin router: the console's
                      session.isAdmin, OR admin_secret in the JSON body / X-Admin-Secret header (constant-time,
                      scrubbed before the handler) so a script needs one request, no login first
   field-crud.js      createFieldRouter(table) — ONE router behind all four custom-field tables,
@@ -227,7 +231,8 @@ deploy/
   README.md              the operator steps: install, restart after a deploy, logs, stop
 
 routes/              25 files, each mounted at /api/<name> in server.js. See §4.
-                     (admin.js and admin-provision.js both mount at /api/admin.)
+                     (admin.js, admin-provision.js, admin-engine.js, admin-transfer.js, admin-facebook.js and
+                     admin-assistant.js all mount at /api/admin.)
 
 public/
   index.html         The ENTIRE app shell: every page, every modal, the SVG icon sprite,
@@ -390,21 +395,36 @@ A **separate** authentication scheme: `POST /login` compares a plaintext `ADMIN_
 | GET | `/stats` | admin | Global counts: workspaces, users, contacts, deals |
 | POST | `/provision` | admin | **One-shot tenant creation.** [routes/admin-provision.js](routes/admin-provision.js) — see below |
 | GET | `/provision/list` | admin | Every workspace with its owner, counts and webhook URL — what the console's Provisioning tab renders. Carries no passwords or hashes |
+| GET | `/backup` | admin | **The whole database as one `.tar.gz`** — [routes/admin-transfer.js](routes/admin-transfer.js), [utils/database-backup.js](utils/database-backup.js). Every table read in one `REPEATABLE READ` snapshot, `session` left out, one at a time (409 `code: 'busy'`), read completely before the first byte is sent. The Provisioning tab's **Back up** button; format and limits in [DATABASE_BACKUP_CHANGES.md](DATABASE_BACKUP_CHANGES.md) |
 
 Two UIs talk to this: `public/admin.html` (`/me`, `/login`, `/logout`, `/defaults`, `/features`,
-`/stats`, `/provision`, `/provision/list`) and the in-app `?admin` screen in
+`/stats`, `/provision`, `/provision/list`, `/backup`) and the in-app `?admin` screen in
 `public/js/admin-import.js` (`/me`, `/login`, `/logout`, `/invites`).
 
 `admin.html` has **two tabs**: "Platform Defaults" (stats, contact columns, pipelines, the tour
-flag) and "Provisioning" (the create form, the one-time credentials panel, and the
-workspace/owner table). `showAdminTab()` toggles them; the provisioning tab loads its list on
-first open. Covered by
+flag) and "Provisioning" (the create form, the one-time credentials panel, the
+workspace/owner table with each row's **Export** button and one **Back up** button in its head). `showAdminTab()` toggles
+them; the provisioning tab loads its list on first open. Covered by
 [tests/client/admin-provisioning.test.js](tests/client/admin-provisioning.test.js) — markup,
-`buildProvisionPayload`, and the HTML-escaping of workspace/owner names in the table.
+`buildProvisionPayload`, and the HTML-escaping of workspace/owner names in the table —
+and the backup button by [tests/client/admin-backup.test.js](tests/client/admin-backup.test.js).
 
-Two routers are mounted at `/api/admin`: [routes/admin.js](routes/admin.js) (everything above) and
-[routes/admin-provision.js](routes/admin-provision.js) (`/provision`). They share the gate,
+Six routers are mounted at `/api/admin`: [routes/admin.js](routes/admin.js) (everything above),
+[routes/admin-provision.js](routes/admin-provision.js) (`/provision`),
+[routes/admin-engine.js](routes/admin-engine.js) (the Engine Monitor),
+[routes/admin-transfer.js](routes/admin-transfer.js) (`/backup`, and the workspace
+export/import: `/workspaces/:id/export`, `/workspaces/:id/import/check`, `/workspaces/:id/import`,
+`/workspaces/imports` — see [WORKSPACE_TRANSFER_CHANGES.md](WORKSPACE_TRANSFER_CHANGES.md)),
+[routes/admin-facebook.js](routes/admin-facebook.js) and
+[routes/admin-assistant.js](routes/admin-assistant.js). They share the gate,
 [middleware/admin-auth.js](middleware/admin-auth.js).
+
+The Assistant asks Claude or DeepSeek, by the keys in `.env`; the model is chosen per order in its
+tab, and a conversation goes on when the model changes
+([utils/assistant.js](utils/assistant.js) `forModel`). Its conversations are **files, not rows**:
+`data/assistant/chat-<id>.json` ([utils/assistant-store.js](utils/assistant-store.js)). They hold
+what it read from workspaces, are not part of the console's database backup, and are lost if the
+server's disk is — keep the folder on a disk that survives a deploy (`ASSISTANT_DIR`).
 
 #### `POST /api/admin/provision` — a ready-to-use tenant in one call
 

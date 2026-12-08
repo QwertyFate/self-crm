@@ -539,8 +539,8 @@ describe('GET /workspaces/imports: the record of what was brought in', () => {
 
 describe('the lines that make it so', () => {
   const code = read('routes/admin-transfer.js').replace(/\/\*[\s\S]*?\*\//, '');
-  test('all three addresses are behind the console\'s gate; the file is read by the one function both use', () => {
-    assert.deepEqual([...code.matchAll(/router\.(get|post|put|patch|delete)\('([^']+)', (\w+)/g)].map(m => `${m[1]} ${m[2]} ${m[3]}`), ['get /workspaces/:id/export requireAdmin', 'post /workspaces/:id/import/check requireAdmin', 'post /workspaces/:id/import requireAdmin', 'get /workspaces/imports requireAdmin']);
+  test('every address of the router is behind the console\'s gate (the backup of the whole database too: tests/routes/admin-backup.test.js); the file is read by the one function both use', () => {
+    assert.deepEqual([...code.matchAll(/router\.(get|post|put|patch|delete)\('([^']+)', (\w+)/g)].map(m => `${m[1]} ${m[2]} ${m[3]}`), ['get /backup requireAdmin', 'get /workspaces/:id/export requireAdmin', 'post /workspaces/:id/import/check requireAdmin', 'post /workspaces/:id/import requireAdmin', 'get /workspaces/imports requireAdmin']);
     assert.equal((code.match(/await fileOf\(req, res\)/g) || []).length, 2);
   });
   test('the route itself asks the database one thing — the record — and writes nothing: what is added is added by utils/workspace-import.js run(), nowhere else', () => {

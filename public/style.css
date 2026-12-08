@@ -3015,7 +3015,31 @@ body:has(#app.rail:not(.hidden)) #loading-overlay { left: var(--sb-width-rail); 
 [data-kind="branch"]   { --jr-c: var(--brand-ink); --jr-bg: var(--brand-subtle); --jr-bd: var(--brand-line); }
 [data-kind="router"]   { --jr-c: var(--brand-ink); --jr-bg: var(--brand-subtle); --jr-bd: var(--brand-line); }
 #journey-toolbar:empty { display: none; }
-.jr-pick { width: auto; min-width: 220px; max-width: 100%; }
+/* the list of workflows (journey-pick.js): a button that names the one on the board … */
+.jr-pick { display: inline-flex; align-items: center; gap: 8px; height: 32px; min-width: 240px; max-width: min(380px, 100%); padding: 0 8px 0 10px; border: 1px solid var(--border-strong); border-radius: var(--r-md);
+  background: var(--surface); color: var(--text); font: inherit; font-size: var(--fs-md); font-weight: 600; text-align: left; cursor: pointer; transition: border-color .12s, box-shadow .12s; }
+.jr-pick:hover { border-color: var(--text-3); }
+.jr-pick:focus-visible, .jr-pick[aria-expanded="true"] { outline: none; border-color: var(--focus); box-shadow: var(--focus-ring); }
+.jr-pick .ic { flex: none; width: 16px; height: 16px; color: var(--text-3); }
+.jr-pick-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* … and the panel it opens: headings with counts, a row per workflow (name, what starts it, whether it runs) */
+.menu.jr-pick-menu { width: 400px; max-width: min(400px, calc(100vw - 16px)); max-height: min(70vh, 520px); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.jr-pick-search { position: relative; flex: none; padding: 8px; border-bottom: 1px solid var(--divider); }
+.jr-pick-search .ic { position: absolute; left: 18px; top: 50%; width: 15px; height: 15px; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
+.jr-pick-search .input { padding-left: 32px; }
+.jr-pick-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px; }
+.jr-pick-head { display: flex; align-items: center; gap: 8px; }
+.jr-pick-head:not(:first-child) { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--divider); }
+.jr-pick-n { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--neutral-bg); color: var(--text-2); font-size: 10.5px; line-height: 16px; letter-spacing: 0; text-align: center; }
+.jr-pick-item { align-items: center; min-height: 46px; padding: 7px 8px 7px 10px; }
+.jr-pick-item.is-current { background: var(--brand-subtle); }
+.jr-pick-item.is-current:hover, .jr-pick-item.is-current:focus-visible { background: var(--hover); }
+.jr-pick-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.jr-pick-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jr-pick-sub { font-size: var(--fs-xs); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jr-pick-item .badge { flex: none; }
+.jr-pick-tick { flex: none; width: 16px; height: 16px; color: var(--primary); } .jr-pick-tick .ic { width: 16px; height: 16px; color: inherit; }
+.jr-pick-none { margin: 0; padding: 18px 10px; text-align: center; font-size: var(--fs-sm); color: var(--text-3); }
 /* the ground the workflow stands on: a quiet dotted grid */
 .jr-board { flex: 1 1 auto; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: var(--r-xl);
   background-color: var(--surface-sunken); background-image: radial-gradient(circle, var(--line) 1px, transparent 1.3px); background-size: 22px 22px; }

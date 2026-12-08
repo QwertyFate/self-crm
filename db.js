@@ -1033,9 +1033,10 @@ async function initDb() {
   `);
 
   // The admin console's assistant (ASSISTANT_CHANGES Part 1, routes/admin-assistant.js, utils/assistant.js): the
-  // platform's, not a workspace's. assistant_chats: one conversation with Claude — messages is the conversation
-  // exactly as it is sent to Anthropic again with the next order, and only ever grows at its end; busy_at says a
-  // request is working on it right now (free again after five minutes, whatever became of that request).
+  // platform's, not a workspace's. assistant_chats: one conversation with the assistant; busy_at says a request is
+  // working on it right now (free again after five minutes, whatever became of that request). messages held the
+  // conversation until Part 3 (2026-11-27): since then it is kept in a JSON file (utils/assistant-store.js) and
+  // this column is only read, for a conversation from before that has no file yet — never written, never emptied.
   await pool.query(`
     CREATE TABLE IF NOT EXISTS assistant_chats (
       id         SERIAL PRIMARY KEY,

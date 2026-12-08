@@ -8,10 +8,14 @@
    Platform console only: every route is behind requireAdmin.
 
    WHAT THE ASSISTANT CAN DO IS WHAT EXISTS HERE — not what it is told:
-     · it has FOUR tools: three that only read (list_workspaces,
-       workspace_setup, read_workflow — utils/assistant-tools.js, SELECTs
-       only) and propose_workflow, which writes ONE row into
-       assistant_proposals and nothing into any workspace
+     · it has SEVEN tools: six that only read — a workspace's structure
+       (list_workspaces, workspace_setup, read_workflow —
+       utils/assistant-tools.js) and, since Part 2 (2026-11-25), its data
+       (workspace_tables, read_table, count_table —
+       utils/assistant-data.js: SELECTs in a read-only transaction, keys and
+       tokens kept back) — and propose_workflow, which writes ONE row into
+       assistant_proposals and nothing into any workspace. That proposal is
+       still the only thing it can add.
      · a workflow is written into a workspace only when the admin presses
        "Create" (POST …/proposals/:id/create) — through the journey's own
        checks (utils/journey-create.js with routes/journey.js's `boxes`),
@@ -21,16 +25,34 @@
      · no statement of this file updates or deletes a table of a workspace:
        the two that do are journeyCreate.create and journeyCreate.remove
 
-     GET  /assistant                     { configured, model, max_text, chats:
-                                         [{ id, title, updated_at }] } — the
-                                         newest twenty conversations
-     POST /assistant/ask                 { chat_id | null, text } → { chat_id,
-                                         reply, looked_at: [sentence],
-                                         proposals: [Proposal] }: one order.
-                                         chat_id null begins a conversation.
+     GET  /assistant                     { configured, model, models: [{ id,
+                                         label, provider, provider_name }],
+                                         max_text, chats: [{ id, title,
+                                         updated_at }] } — the models whose
+                                         maker's key is set (`model`: the one
+                                         an order goes to that names none) and
+                                         the newest twenty conversations
+     POST /assistant/ask                 { chat_id | null, text, model? } →
+                                         { chat_id, reply, model: its label,
+                                         looked_at: [sentence], proposals:
+                                         [Proposal] }: one order. chat_id null
+                                         begins a conversation.
      GET  /assistant/chats/:id           { chat: { id, title, entries: [{ role:
-                                         'you' | 'assistant', text, proposals
-                                         }] } } — a conversation to read again
+                                         'you' | 'assistant', text, proposals,
+                                         model?: the label of the model that
+                                         answered }] } } — a conversation to
+                                         read again
+
+   TWO MAKERS, ONE CONVERSATION (Part 3, 2026-11-27)  An order names the model
+   it goes to — Claude's or DeepSeek's, whichever keys this server has
+   (utils/assistant.js). A conversation is not tied to a model: the next order
+   may name another one, and that model is sent everything that was said and
+   looked up before (assistant.forModel). The conversation itself is kept in
+   a JSON file on this server (utils/assistant-store.js), not in the database:
+   the row of assistant_chats is its number, title, time and claim. A
+   conversation from before Part 3 is read from its row's `messages` until its
+   next order writes its file; the column is never written again and never
+   emptied.
      GET  /assistant/proposals           { proposals } — the newest fifty
      POST /assistant/proposals/:id/create  the workflow is made in its
                                          workspace, switched off → { proposal }
@@ -49,57 +71,65 @@
         the request ends, or after five minutes whatever became of it), so two
         requests never add to one conversation. A new conversation gets its
         row only when there is something to keep.
-     2. The admin's text is added, and Claude's loop runs (utils/assistant.js
-        ask) with the four tools. A lookup's answer is JSON text, cut at 60 000
-        characters. A proposal is checked by the journey's own rules, on the
+     2. The admin's text is added, and the model's loop runs (utils/assistant.js
+        ask) with the seven tools. A lookup's answer is JSON text, cut at 60 000
+        characters, and one order reads at most 240 000 characters in all:
+        after that a lookup is answered with "enough" instead of rows, so that
+        no order can pour a whole table into the conversation. A proposal is checked by the journey's own rules, on the
         clock of the workspace's owner: problems go back to Claude, every one
         of them, to be repaired; a proposal that holds is kept as a row and
         Claude is told that nothing is written until the admin presses
         "Create". At most five proposals an order.
-     3. The conversation as it has grown is saved once, at the end — also when
-        Claude's side failed after tools ran (what is whole is kept; it never
+     3. The conversation as it has grown is saved once, at the end (its file,
+        each of the assistant's entries with the model that wrote it) — also when
+        the model's side failed after tools ran (what is whole is kept; it never
         ends on tool calls without their answers). An order that brought no
         answer at all is not kept: a declined text would stand in the way of
         every later one.
 
    REFUSALS  { error, code }: not_configured (503), text (400: empty or more
-   than 4000 characters), chat (404), busy (409), key / rate / unreachable /
-   declined / too_long / rejected (502: Anthropic's side — a refusal after
-   the conversation was kept also names its chat_id); for a proposal:
+   than 4000 characters), model (400: no model this server can ask), chat
+   (404), busy (409), file (500: the conversation's file), key / rate /
+   unreachable / declined / too_long / rejected (502: the maker's side, named
+   in the sentence — a refusal after the conversation was kept also names its
+   chat_id); for a proposal:
    not_found (404), state (409: already created / nothing to undo), workspace
    (409: it no longer exists), limit (409), invalid (409, with `problems`:
    it no longer fits the workspace), changed (409: the workflow was switched
    on, has run or was changed — it is removed in the workspace, not here).
 
-   The API key never leaves utils/assistant.js: no answer, no refusal and no
-   log line of this file holds it.
+   The API keys never leave utils/assistant.js: no answer, no refusal and no
+   log line of this file holds one.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 const express       = require('express');
 const router        = express.Router();
 const { pool }      = require('../db');
 const requireAdmin  = require('../middleware/admin-auth');
-const assistant     = require('../utils/assistant');          // Claude's side: one order to its end
-const tools         = require('../utils/assistant-tools');    // what Claude may look up, and the four tools' definitions
+const assistant     = require('../utils/assistant');          // the model's side: one order to its end
+const store         = require('../utils/assistant-store');    // where a conversation is kept: a JSON file each
+const tools         = require('../utils/assistant-tools');    // what Claude may look up, and the seven tools' definitions
 const prompt        = require('../utils/assistant-prompt');   // what Claude is told
 const journeyCreate = require('../utils/journey-create');     // a whole workflow, checked and made in one piece
 const triggers      = require('../utils/journey-triggers');   // the zone that counts where a workspace's owner has none
 const log           = require('../utils/journey-log');        // the workflows' own record: made and taken away are entries of it
 const { boxes }     = require('./journey');                   // the journey's own checks, limits and sentences
 
-const MAX_TEXT = 4000, MAX_TITLE = 60, MAX_RESULT = 60000, MAX_PROPOSALS = 5, MAX_NOTES = 20, MAX_NOTE = 500, MAX_EXPLAIN = 2000;
+const MAX_TEXT = 4000, MAX_TITLE = 60, MAX_RESULT = 60000, MAX_READ = 240000, MAX_PROPOSALS = 5, MAX_NOTES = 20, MAX_NOTE = 500, MAX_EXPLAIN = 2000;
 const PROPOSAL_COLUMNS = 'id, chat_id, workspace_id, workspace_name, name, asked, explain, spec, view, notes, status, flow_id, created_at, made_at, undone_at';
 const ERRORS = {
-  not_configured: [503, 'The assistant is not set up on this server: ANTHROPIC_API_KEY is missing.'],
+  not_configured: [503, 'The assistant is not set up on this server: neither ANTHROPIC_API_KEY nor DEEPSEEK_API_KEY is set.'],
   text:           [400, `Write what the assistant should do, in up to ${MAX_TEXT} characters.`],
+  model:          [400, 'That model cannot be asked on this server. Choose one of the list.'],
   chat:           [404, 'That conversation does not exist.'],
   busy:           [409, 'The assistant is still working on this conversation. Wait for its answer.'],
-  key:            [502, 'Anthropic does not accept the API key of this server.'],
-  rate:           [502, 'Anthropic is limiting requests at the moment. Try again in a minute.'],
-  unreachable:    [502, 'Anthropic could not be reached.'],
+  file:           [500, 'The file this conversation is kept in could not be read or written on this server.'],
+  key:            [502, '{who} does not accept the API key of this server.'],
+  rate:           [502, '{who} is limiting requests at the moment. Try again in a minute.'],
+  unreachable:    [502, '{who} could not be reached.'],
   declined:       [502, 'The assistant declined this request.'],
   too_long:       [502, 'The assistant did not come to an end: too many steps, or too long an answer. Ask for less at once.'],
-  rejected:       [502, 'Anthropic refused the request.'],
+  rejected:       [502, '{who} refused the request.'],
   not_found:      [404, 'That proposal does not exist.'],
   state:          [409, 'This workflow was already created.'],
   nothing:        [409, 'There is nothing to undo: no workflow was made of this proposal.', 'state'],
@@ -108,7 +138,17 @@ const ERRORS = {
   invalid:        [409, 'The proposal no longer fits the workspace.'],
   changed:        [409, 'It was switched on, has run or was changed in the workspace. Remove it there.'],
 };
-const refuse = (res, key, more = {}) => res.status(ERRORS[key][0]).json({ error: more.detail ? `${ERRORS[key][1]} ${more.detail}` : ERRORS[key][1], code: ERRORS[key][2] || key, ...(more.extra || {}) });
+// {who} in a sentence is the maker that was asked.
+const refuse = (res, key, more = {}) => {
+  const said = ERRORS[key][1].replace('{who}', more.who || assistant.PROVIDERS.anthropic.name);
+  return res.status(ERRORS[key][0]).json({ error: more.detail ? `${said} ${more.detail}` : said, code: ERRORS[key][2] || key, ...(more.extra || {}) });
+};
+// What a route caught: a conversation's file that could not be read or written is said as that; anything else goes on.
+const fileOr = (err, res, next) => {
+  if (!(err instanceof store.StoreError)) return next(err);
+  console.error('assistant: a conversation\'s file:', err.message);
+  refuse(res, 'file');
+};
 const idOf = v => (typeof v === 'number' && Number.isInteger(v) && v > 0 && v < 2147483647 ? v : null);
 const paramId = v => (/^[1-9]\d{0,8}$/.test(String(v)) ? Number(v) : null);
 const words = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -136,7 +176,7 @@ router.get('/assistant', requireAdmin, async (req, res, next) => {
   try {
     const c = assistant.config();
     const { rows: chats } = await pool.query('SELECT id, title, updated_at FROM assistant_chats ORDER BY updated_at DESC, id DESC LIMIT 20');
-    res.json({ configured: !!c, model: c ? c.model : assistant.DEFAULT_MODEL, max_text: MAX_TEXT, chats });
+    res.json({ configured: !!c, model: c ? c.model : assistant.DEFAULT_MODEL, models: assistant.models(), max_text: MAX_TEXT, chats });
   } catch (err) { next(err); }
 });
 
@@ -144,11 +184,15 @@ router.get('/assistant', requireAdmin, async (req, res, next) => {
 router.post('/assistant/ask', requireAdmin, async (req, res, next) => {
   let chatId = null, held = false;
   try {
-    const c = assistant.config();
-    if (!c) return refuse(res, 'not_configured');
+    if (!assistant.isConfigured()) return refuse(res, 'not_configured');
     const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     if (!text || text.length > MAX_TEXT) return refuse(res, 'text');
-    let before = [];
+    // the model this order goes to: the one it names — only one this server can ask — or the server's own
+    const named = req.body.model;
+    const c = named === undefined || named === null ? assistant.config() : typeof named === 'string' ? assistant.config(named) : null;
+    if (!c) return refuse(res, 'model');
+    const who = assistant.PROVIDERS[c.provider].name;
+    let kept = [];   // the conversation as it is kept: every entry, the assistant's with the model that wrote it
     if (req.body.chat_id !== null && req.body.chat_id !== undefined) {
       const id = idOf(req.body.chat_id);
       if (!id) return refuse(res, 'chat');
@@ -158,7 +202,8 @@ router.post('/assistant/ask', requireAdmin, async (req, res, next) => {
         return refuse(res, there ? 'busy' : 'chat');
       }
       chatId = id; held = true;
-      before = Array.isArray(mine.messages) ? mine.messages : [];
+      // its file — or, for a conversation from before there were files, what its row still holds
+      kept = (await store.read(id)) ?? (Array.isArray(mine.messages) ? mine.messages : []);
     }
     // a new conversation gets its row when a proposal needs to name it, or at the end — claimed from its first moment
     const chat = async () => {
@@ -170,6 +215,7 @@ router.post('/assistant/ask', requireAdmin, async (req, res, next) => {
     };
 
     const looked = [], proposed = [];
+    let read = 0;   // the characters this order's lookups have handed to Claude so far
     // What Claude's tools do. Never a throw: what goes wrong on this server is said to Claude as a failed tool.
     const propose = async input => {
       if (proposed.length >= MAX_PROPOSALS) return { content: `No more than ${MAX_PROPOSALS} proposals in one request. Tell the admin what is still open.`, is_error: true };
@@ -194,34 +240,44 @@ router.post('/assistant/ask', requireAdmin, async (req, res, next) => {
     const runTool = async (name, input) => {
       try {
         if (name === tools.PROPOSE_TOOL.name) return await propose(input);
+        if (read >= MAX_READ) return { content: 'This order has read as much as one order may. Answer from what you have, and tell the admin what is left to look at: they can ask for it in a next order.', is_error: true };
         const out = await tools.runRead(pool, name, input);
         if (!out.ok) return { content: String(out.error), is_error: true };
         looked.push(tools.summary(name, input, out.data));
         const said = JSON.stringify(out.data);
-        return { content: said.length > MAX_RESULT ? `${said.slice(0, MAX_RESULT)}\n[cut: the answer was longer than ${MAX_RESULT} characters]` : said, is_error: false };
+        const content = said.length > MAX_RESULT ? `${said.slice(0, MAX_RESULT)}\n[cut: the answer was longer than ${MAX_RESULT} characters]` : said;
+        read += content.length;
+        return { content, is_error: false };
       } catch (err) {
         console.error('assistant: a tool failed:', name, (err && err.message) || err);
         return { content: 'The tool failed on this server.', is_error: true };
       }
     };
 
+    // what this model is sent: the whole conversation so far — whichever model answered before — and the order
+    const order = { role: 'user', content: text };
+    const sent = assistant.forModel([...kept, order], c.model);
     let out = null, failure = null;
-    try { out = await assistant.ask(assistant.client(), { model: c.model, system: prompt.SYSTEM, tools: tools.TOOLS, messages: [...before, { role: 'user', content: text }], runTool }); }
+    try { out = await assistant.ask(assistant.client(c.provider), { model: c.model, system: prompt.SYSTEM, tools: tools.TOOLS, messages: sent, runTool }); }
     catch (err) {
       if (!(err instanceof assistant.AssistantError)) throw err;
       failure = err;
     }
     // what is kept: everything of an order that came to its end; of one that failed, only what grew beyond the
-    // admin's own text (the tools that ran, with their answers)
+    // admin's own text (the tools that ran, with their answers). It is added to the END of what was kept — nothing
+    // kept is ever rewritten — and what the assistant said carries the model that said it.
     const history = failure ? (Array.isArray(failure.messages) ? failure.messages : []) : out.messages;
-    if (!failure || history.length > before.length + 1) {
-      await pool.query('UPDATE assistant_chats SET messages = $2::jsonb, busy_at = NULL, updated_at = NOW() WHERE id = $1', [await chat(), JSON.stringify(history)]);
+    const grown = history.slice(sent.length);
+    if (!failure || grown.length) {
+      const id = await chat();
+      await store.write(id, [...kept, order, ...grown.map(m => (m && m.role === 'assistant' ? { ...m, model: c.model } : m))]);
+      await pool.query('UPDATE assistant_chats SET busy_at = NULL, updated_at = NOW() WHERE id = $1', [id]);
       held = false;
     }
-    if (failure) return refuse(res, failure.code in ERRORS ? failure.code : 'rejected', { detail: failure.code === 'rejected' ? failure.message : '', extra: chatId && !held ? { chat_id: chatId } : {} });
+    if (failure) return refuse(res, failure.code in ERRORS ? failure.code : 'rejected', { who, detail: failure.code === 'rejected' ? failure.message : '', extra: chatId && !held ? { chat_id: chatId } : {} });
     const { rows } = proposed.length ? await pool.query(`SELECT ${PROPOSAL_COLUMNS} FROM assistant_proposals WHERE id = ANY($1::int[]) ORDER BY id`, [proposed]) : { rows: [] };
-    res.json({ chat_id: chatId, reply: out.reply, looked_at: looked, proposals: rows.map(proposalOf) });
-  } catch (err) { next(err); }
+    res.json({ chat_id: chatId, reply: out.reply, model: assistant.labelOf(c.model), looked_at: looked, proposals: rows.map(proposalOf) });
+  } catch (err) { fileOr(err, res, next); }
   finally {
     // whatever happened, a conversation that was claimed and not saved is free again
     if (held && chatId) await pool.query('UPDATE assistant_chats SET busy_at = NULL WHERE id = $1', [chatId]).catch(() => {});
@@ -247,6 +303,8 @@ function entriesOf(messages, byId) {
       if (!open) { open = { role: 'assistant', text: '', proposals: [] }; entries.push(open); }
       const said = blocks.filter(b => b.type === 'text' && typeof b.text === 'string' && b.text.trim()).map(b => b.text.trim()).join('\n\n');
       if (said) open.text = said;   // the last words of the order are its answer
+      const by = assistant.labelOf(m.model);
+      if (by) open.model = by;      // the model that answered it, where the entry names one
     }
   }
   return entries;
@@ -257,9 +315,10 @@ router.get('/assistant/chats/:id', requireAdmin, async (req, res, next) => {
     const id = paramId(req.params.id);
     const { rows: [chat] } = id ? await pool.query('SELECT id, title, messages FROM assistant_chats WHERE id = $1', [id]) : { rows: [] };
     if (!chat) return refuse(res, 'chat');
+    const kept = (await store.read(id)) ?? chat.messages;   // its file, or what its row holds from before there were files
     const { rows } = await pool.query(`SELECT ${PROPOSAL_COLUMNS} FROM assistant_proposals WHERE chat_id = $1 ORDER BY id`, [id]);
-    res.json({ chat: { id: chat.id, title: chat.title, entries: entriesOf(chat.messages, new Map(rows.map(r => [r.id, proposalOf(r)]))) } });
-  } catch (err) { next(err); }
+    res.json({ chat: { id: chat.id, title: chat.title, entries: entriesOf(kept, new Map(rows.map(r => [r.id, proposalOf(r)]))) } });
+  } catch (err) { fileOr(err, res, next); }
 });
 
 router.get('/assistant/proposals', requireAdmin, async (req, res, next) => {

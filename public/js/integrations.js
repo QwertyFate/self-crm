@@ -39,7 +39,7 @@
                renderEngineStages, getEngineTriggerIds, maskSecret,
                copyEngineSecret, regenerateEngineSecret, sendEngineTestEvent,
                loadEngineDeliveries, engineDeliveryHtml, showEngineMsg
-     calcom    loadCalcomSettings, renderCalcom, calTypeLabel, connectCalcom,
+     calcom    loadCalcomSettings, renderCalcom, calcomTypeLabel, connectCalcom,
                saveCalcomEventType, refreshCalcomEventTypes, registerCalcomWebhook,
                disconnectCalcom, loadCalcomLogs, showCalMsg
      notetaker loadNotetakerAi, ntAiName, renderNotetakerAi, pickNotetakerAi, showNtAiMsg,
@@ -1175,7 +1175,7 @@ async function loadCalcomSettings() {
 }
 
 // "30 Minuten (30 Min.)" and, when Cal.com hides the type from its booking page, a tag.
-function calTypeLabel(x) {
+function calcomTypeLabel(x) {
   let s = x.title || x.slug || String(x.id);
   if (x.lengthInMinutes) s += ` (${tf('cal_minutes', { n: x.lengthInMinutes })})`;
   if (x.hidden) s += ` [${t('cal_hidden_tag')}]`;
@@ -1258,13 +1258,13 @@ function renderCalcom() {
   if (manage) {
     const types = Array.isArray(c.event_types) ? c.event_types : [];
     sel.innerHTML = types.length
-      ? types.map(x => `<option value="${Number(x.id)}"${c.event_type && c.event_type.id === x.id ? ' selected' : ''}>${esc(calTypeLabel(x))}</option>`).join('')
+      ? types.map(x => `<option value="${Number(x.id)}"${c.event_type && c.event_type.id === x.id ? ' selected' : ''}>${esc(calcomTypeLabel(x))}</option>`).join('')
       : `<option value="">${esc(t('cal_no_event_types'))}</option>`;
     sel.disabled = !types.length;
     sel.classList.remove('hidden'); ro.classList.add('hidden');
   } else {
     sel.classList.add('hidden'); ro.classList.remove('hidden');
-    ro.value = c.event_type ? calTypeLabel(c.event_type) : t('cal_no_event_types');
+    ro.value = c.event_type ? calcomTypeLabel(c.event_type) : t('cal_no_event_types');
   }
 }
 

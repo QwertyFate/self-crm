@@ -67,10 +67,14 @@ beforeEach(() => Object.assign(state, { asked: [], broken: false,
     { id: 700, workspace_id: 8, flow_id: 70, kind: 'start', title: '', body: '', wait_minutes: 0, config: { trigger: 'manual' }, next_id: null, x: null, y: null, else_id: null }],
   deals: { 7: 41, 8: 3 }, contacts: { 7: 120 } }));
 
-describe('the four tools, and no others', () => {
-  test('three that read and one that proposes — in this order, each with what it is for and what it takes', () => {
-    assert.deepEqual(tools.TOOLS.map(t => t.name), ['list_workspaces', 'workspace_setup', 'read_workflow', 'propose_workflow']);
-    assert.deepEqual(tools.READ_TOOLS.map(t => t.name), ['list_workspaces', 'workspace_setup', 'read_workflow']);
+// Part 2 (2026-11-25, the user: "access to the whole table but cant delete anything and cant change only add"): three
+// more tools that READ, a workspace's data (utils/assistant-data.js; tests/unit/assistant-data.test.js is about them).
+// The one tool that does not read is still the proposal.
+describe('the seven tools, and no others', () => {
+  test('six that read and one that proposes — in this order, each with what it is for and what it takes', () => {
+    assert.deepEqual(tools.TOOLS.map(t => t.name), ['list_workspaces', 'workspace_setup', 'read_workflow', 'workspace_tables', 'read_table', 'count_table', 'propose_workflow']);
+    assert.deepEqual(tools.READ_TOOLS.map(t => t.name), ['list_workspaces', 'workspace_setup', 'read_workflow', 'workspace_tables', 'read_table', 'count_table']);
+    assert.deepEqual(tools.READ_TOOLS.slice(3), require('../../utils/assistant-data').TOOLS, 'the three data tools are the data file\'s own, handed on unchanged');
     assert.equal(tools.PROPOSE_TOOL.name, 'propose_workflow');
     assert.deepEqual(tools.TOOLS, [...tools.READ_TOOLS, tools.PROPOSE_TOOL]);
     for (const t of tools.TOOLS) {
@@ -81,7 +85,7 @@ describe('the four tools, and no others', () => {
     assert.doesNotMatch(tools.TOOLS.map(t => t.name).join(' '), /delete|remove|update|change|edit|create|switch|activate|run|sql|query/i, 'no tool is named after anything but looking and proposing');
   });
   test('what the reading tools take: nothing, a workspace, a workspace and one of its workflows — and nothing beside it', () => {
-    const [list, setup, flow] = tools.READ_TOOLS.map(t => t.input_schema);
+    const [list, setup, flow] = tools.READ_TOOLS.slice(0, 3).map(t => t.input_schema);
     assert.deepEqual(list, { type: 'object', properties: {}, additionalProperties: false });
     assert.deepEqual([Object.keys(setup.properties), setup.required, setup.additionalProperties], [['workspace_id'], ['workspace_id'], false]);
     assert.deepEqual([Object.keys(flow.properties), flow.required, flow.additionalProperties], [['workspace_id', 'flow_id'], ['workspace_id', 'flow_id'], false]);
@@ -181,7 +185,7 @@ describe('the statements: SELECTs of structure, and nothing else', () => {
     assert.doesNotMatch(rest, /\b(INSERT INTO|UPDATE [a-z_]+ SET|DELETE FROM|SELECT [^'"`\n]* FROM)\b/, 'outside the list there is no statement');
   });
   test('it opens no database and writes no log: the pool is handed in', () => {
-    assert.deepEqual([...code.matchAll(/require\('([^']+)'\)/g)].map(m => m[1]), []);
+    assert.deepEqual([...code.matchAll(/require\('([^']+)'\)/g)].map(m => m[1]), ['./assistant-data'], 'the one file it requires: the data tools, which open no database either');
     assert.doesNotMatch(code, /console\.|process\.env|fetch\(/);
     assert.deepEqual(Object.keys(tools).sort(), ['KINDS', 'LIMITS', 'PROPOSE_TOOL', 'READ_TOOLS', 'SQL', 'TOOLS', 'runRead', 'summary']);
   });
@@ -315,11 +319,11 @@ describe('read_workflow: one workflow with its boxes, as the Workflows page is g
 });
 
 describe('what is no reading tool, and what the database throws', () => {
-  test('a name that is none of the three is an error Claude can read — never a throw, and nothing is asked', async () => {
+  test('a name that is none of the reading tools is an error Claude can read — never a throw, and nothing is asked', async () => {
     for (const name of ['propose_workflow', 'delete_workflow', 'run_sql', '', null, undefined, 5, {}, 'x'.repeat(200)]) {
       const out = await tools.runRead(pool, name, { workspace_id: 7 });
       assert.equal(out.ok, false, String(name));
-      assert.match(out.error, /^There is no tool called ".{0,40}" that reads\. The tools are: list_workspaces, workspace_setup, read_workflow\.$/);
+      assert.match(out.error, /^There is no tool called ".{0,40}" that reads\. The tools are: list_workspaces, workspace_setup, read_workflow, workspace_tables, read_table, count_table\.$/);
     }
     assert.equal(state.asked.length, 0);
   });

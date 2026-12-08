@@ -41,6 +41,8 @@ const extra = [
   'const JOURNEY_MAX_NAME = 80, JOURNEY_MAX_TITLE = 120, JOURNEY_MAX_TEXT = 20000, JOURNEY_MAX_WAIT = 365 * 24 * 60;',
   'const JOURNEY_BOX_W = 300, JOURNEY_PAD = 40, JOURNEY_STEP_Y = 150, JOURNEY_MAX_PLACE = 20000;',
   js.match(/^const JOURNEY_ARROW = .*$/m)[0],
+  // the list of workflows above the board (journey-pick.js): the toolbar begins with its button (tests/client/journey-pick.test.js)
+  sliceFn(read('public/js/journey-pick.js'), 'journeyPickButtonHtml', 'journey-pick.js'),
   js.match(/^const journeyClamp = .*$/m)[0],
   js.match(/^const journeyOption = .*$/m)[0],
   // the start's words (journey-start.js): a board has a start box, and a branch box names urgency levels with its keys

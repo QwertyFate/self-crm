@@ -280,6 +280,10 @@
     .as-entry { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; margin-bottom: 10px; background: var(--card-bg); }
     .as-entry.as-you { margin-left: 12%; background: color-mix(in srgb, var(--primary) 6%, var(--card-bg)); }
     .as-who { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+    .as-by { font-weight: 400; margin-left: 6px; }
+    .as-model-row { margin-top: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .as-model-row label { font-size: 13px; font-weight: 600; color: var(--text); }
+    #as-model { padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); color: var(--text); font: inherit; font-size: 14px; max-width: 100%; }
     .as-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; color: var(--text); }
     .as-looked { margin: 0 0 4px 0; }
     .as-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-top: 12px; background: color-mix(in srgb, var(--bg) 60%, var(--card-bg)); }
@@ -492,7 +496,10 @@
         <div class="section">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
             <h2 style="margin: 0;">Workspaces &amp; owners</h2>
-            <button class="prov-copy-btn" onclick="loadProvisionList()">Refresh</button>
+            <div style="display: flex; gap: 8px;">
+              <button class="prov-copy-btn" id="backup-btn" onclick="backupDatabase(this)">Back up</button>
+              <button class="prov-copy-btn" onclick="loadProvisionList()">Refresh</button>
+            </div>
           </div>
           <p class="prov-hint">
             Every workspace on the platform, newest first. "Provisioned" means it was created here;
@@ -505,6 +512,14 @@
             workspace here is not changed. The connections of the integrations (their keys and sign-ins), logs and
             chat stay out.
             <strong>The file holds every member's password hash: keep it like a password.</strong>
+          </p>
+          <p class="prov-hint" id="backup-hint">
+            <strong>Back up</strong> downloads the whole database in one file — every workspace and every table, as
+            they are at that moment, to bring everything back after a loss. Nothing here is changed. Unlike an export
+            it also holds the connections of the integrations (their keys, still sealed), logs and chat.
+            Not in it: uploaded files (task attachments, contact documents), the server's <code>.env</code> — the
+            sealed keys open only with the same <code>SESSION_SECRET</code> — and who is logged in right now.
+            <strong>The file holds every password hash and every connection of every workspace: keep it like a password.</strong>
           </p>
           <div class="prov-table-wrap">
             <table class="prov-table">
@@ -1038,14 +1053,22 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
         </div>
       </div><!-- /#tab-facebook -->
 
-      <!-- Assistant: a Claude that looks at a workspace's setup and proposes a workflow for it (ASSISTANT_CHANGES;
-           routes/admin-assistant.js). It writes nothing into a workspace: a workflow is made by "Create" below. -->
+      <!-- Assistant: a model (Claude or DeepSeek, by the keys the server has) that looks at a workspace's setup and
+           proposes a workflow for it (ASSISTANT_CHANGES; routes/admin-assistant.js). It writes nothing into a
+           workspace: a workflow is made by "Create" below. -->
       <div id="tab-assistant" class="hidden">
         <div class="section">
           <h2 style="margin: 0 0 4px 0;">Assistant</h2>
           <p class="prov-hint">
-            It can look at how a workspace is set up and propose a workflow for it. It cannot delete, change or switch
-            on anything: a workflow is made only when you press "Create", and it is made switched off.
+            It can look at how a workspace is set up, read what is in it (contacts, deals, notes, tasks, calls, the
+            workflows' records and the other tables of that workspace) and propose a workflow for it. It cannot delete or
+            change anything and cannot switch anything on: the one thing it can add is a workflow, made only when you press
+            "Create", and made switched off.
+          </p>
+          <p class="prov-hint" id="as-privacy">
+            What it reads from a workspace to answer you — customer names, email addresses, phone numbers, notes — is sent
+            to the maker of the model that answers (Anthropic or DeepSeek: named beside the model below), and stays in the
+            conversation, which is kept in a file on this server. Keys, tokens and password hashes are never read.
           </p>
           <div id="as-status" class="loading">Loading…</div>
         </div>
@@ -1062,6 +1085,15 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
             <button class="btn btn-primary" id="as-send" onclick="askAssistant()">Send</button>
             <span class="prov-hint" style="margin:0">Enter sends, Shift+Enter starts a new line.</span>
           </div>
+          <div class="as-model-row">
+            <label for="as-model">Model</label>
+            <select id="as-model" onchange="pickAssistantModel(this.value)"></select>
+            <span class="prov-hint" id="as-goes" style="margin:0"></span>
+          </div>
+          <p class="prov-hint" style="margin:6px 0 0 0">
+            The model can be changed between orders. The conversation goes on: the next model is told what was said and
+            looked up before.
+          </p>
           <div id="as-chats" class="as-chats"></div>
         </div>
 
@@ -1836,15 +1868,40 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
       try {
         const res = await fetch(`${API_BASE}/workspaces/${id}/export`);
         if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Export failed');
-        const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || `workspace-${id}.tar.gz`;
-        const url = URL.createObjectURL(await res.blob());
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        await saveDownload(res, `workspace-${id}.tar.gz`);
+      } catch (e) {
+        showMessage(e.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = was;
+      }
+    }
+
+    // A file answer saved under the name the server gave it; → that name.
+    async function saveDownload(res, fallbackName) {
+      const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || fallbackName;
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return name;
+    }
+
+    // The WHOLE database as one .tar.gz (GET /backup, routes/admin-transfer.js; what is in it:
+    // utils/database-backup.js). The button is locked meanwhile; the server makes one at a time anyway.
+    async function backupDatabase(btn) {
+      const was = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Backing up…';
+      try {
+        const res = await fetch(`${API_BASE}/backup`);
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'The backup could not be made.');
+        const name = await saveDownload(res, 'upgrads-crm-backup.tar.gz');
+        showMessage(`The backup was downloaded: ${name}`, 'success');
       } catch (e) {
         showMessage(e.message, 'error');
       } finally {
@@ -2323,12 +2380,15 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
 
     /* ══════════════════════════════════════════════════════════════════════
        ASSISTANT (ASSISTANT_CHANGES; routes/admin-assistant.js)
-       A conversation with Claude, which can look at a workspace's setup and propose a workflow. A proposal is a
+       A conversation with a model, which can look at a workspace's setup and propose a workflow. A proposal is a
        card; the workflow is written into the workspace only by "Create" here — switched off — and "Undo" takes it
        away again while it is untouched. The assistant's words are shown as text, never as HTML, and everything
        the server hands back goes through esc(); only a number ever goes into a handler.
-         GET  /assistant                       { configured, model, max_text, chats }
-         POST /assistant/ask                   { chat_id | null, text } → { chat_id, reply, looked_at, proposals }
+       The model (Part 3, 2026-11-27): the server names the models it can ask — Claude's and / or DeepSeek's, by
+       the keys it has. The one chosen under the input is sent with every order and remembered in this browser; a
+       conversation goes on whichever model the next order names.
+         GET  /assistant                       { configured, model, models, max_text, chats }
+         POST /assistant/ask                   { chat_id | null, text, model } → { chat_id, reply, model, looked_at, proposals }
          GET  /assistant/chats/:id             { chat: { id, title, entries } }
          GET  /assistant/proposals             { proposals }
          POST /assistant/proposals/:id/create  { proposal }   ·   …/undo  { proposal }
@@ -2341,6 +2401,7 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
     let assistantMadeError = '';   // why that list could not be read
     let assistantSaid = {};        // proposal id → { text, problems }: what the server refused, said on its card
     let assistantActing = [];      // proposal ids a "Create" or "Undo" is running for
+    let assistantModel = null;     // the id of the model chosen here, or null: the server's own
 
     const ASSISTANT_EXAMPLES = [
       'Which workspaces are there, and how is the workspace Musterfirma set up?',
@@ -2390,10 +2451,33 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
       return [next === null ? 'ends here' : `then: ${next}`];
     }
 
+    // The models the server can ask: [{ id, label, provider, provider_name }] — only whole entries.
+    function assistantModels(info) {
+      return (info && Array.isArray(info.models) ? info.models : []).filter(m => m && typeof m === 'object' && typeof m.id === 'string' && m.id && typeof m.label === 'string' && typeof m.provider_name === 'string');
+    }
+    // The model the next order goes to: the one chosen here while the server can ask it, else the server's own,
+    // else the first it names. null where it names none.
+    function assistantPick(info, chosen) {
+      const list = assistantModels(info);
+      return list.find(m => m.id === chosen) || list.find(m => m.id === (info && info.model)) || list[0] || null;
+    }
     function renderAssistantStatus(info, error) {
       if (!info) return `<span class="prov-badge off">Could not be loaded</span>${error ? ` <span class="prov-hint">${esc(error)}</span>` : ''}`;
-      if (!info.configured) return '<span class="prov-badge off">Not set up</span> <span class="prov-hint">ANTHROPIC_API_KEY is not in the server\'s .env yet. Add it and restart the server.</span>';
-      return `<span class="prov-badge yes">Ready</span> <span class="prov-hint">Model <code>${esc(info.model || '')}</code>. An order goes to Anthropic together with what the assistant looks up for it: how workspaces are set up, never their contacts or deals.</span>`;
+      if (!info.configured) return '<span class="prov-badge off">Not set up</span> <span class="prov-hint">Neither ANTHROPIC_API_KEY (Claude) nor DEEPSEEK_API_KEY (DeepSeek) is in the server\'s .env yet. Add one of them, or both, and restart the server.</span>';
+      const makers = [...new Set(assistantModels(info).map(m => m.provider_name))];
+      const missing = [['Anthropic', 'Anthropic is not: ANTHROPIC_API_KEY is not in the server\'s .env.'], ['DeepSeek', 'DeepSeek is not: DEEPSEEK_API_KEY is not in the server\'s .env.']].filter(([name]) => !makers.includes(name)).map(([, said]) => said);
+      return `<span class="prov-badge yes">Ready</span> <span class="prov-hint">Set up: ${esc(makers.join(' and ') || 'no model')}.${missing.length ? ` ${esc(missing.join(' '))}` : ''} Every order is a paid request to the maker of the model it goes to.</span>`;
+    }
+    // The list of models, under the name of each maker; the one the next order goes to is selected.
+    function renderAssistantModels(info, chosen) {
+      const list = assistantModels(info), pick = assistantPick(info, chosen);
+      return [...new Set(list.map(m => m.provider_name))].map(maker => `<optgroup label="${esc(maker)}">${list.filter(m => m.provider_name === maker).map(m => `<option value="${esc(m.id)}"${pick && m.id === pick.id ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</optgroup>`).join('');
+    }
+    // Where the next order, and what the assistant reads for it, is sent.
+    function renderAssistantGoes(model) {
+      if (!model) return '';
+      const where = model.provider === 'deepseek' ? model.provider_name + ', a company in China' : model.provider_name;
+      return esc('The order, and the customer data the assistant reads for it, are sent to ' + where + '.');
     }
     // What the server refused for this proposal, on its card.
     function renderAssistantSaid(p) {
@@ -2446,13 +2530,15 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
       const you = e.role === 'you';
       const looked = !you && Array.isArray(e.looked_at) ? e.looked_at.filter(l => typeof l === 'string' && l).map(l => `<div class="prov-hint as-looked">${esc(l)}</div>`).join('') : '';
       const cards = !you && Array.isArray(e.proposals) ? e.proposals.map(renderAssistantCard).join('') : '';
-      return `<div class="as-entry ${you ? 'as-you' : 'as-assistant'}"><div class="as-who">${you ? 'You' : 'Assistant'}</div>${looked}${e.text ? `<div class="as-text">${esc(e.text)}</div>` : ''}${cards}</div>`;
+      const by = !you && typeof e.model === 'string' && e.model ? `<span class="as-by">${esc(e.model)}</span>` : '';   // the model that answered
+      return `<div class="as-entry ${you ? 'as-you' : 'as-assistant'}"><div class="as-who">${you ? 'You' : 'Assistant'}${by}</div>${looked}${e.text ? `<div class="as-text">${esc(e.text)}</div>` : ''}${cards}</div>`;
     }
     // The conversation: its turns, and "Working…" while an order is with the assistant. Empty: what an order can be.
-    function renderAssistantEntries(entries, busy) {
+    function renderAssistantEntries(entries, busy, working) {
       const list = Array.isArray(entries) ? entries : [];
       if (!list.length && !busy) return `<div class="prov-hint">No conversation yet. An order can be as plain as:</div><ul class="prov-hint as-examples">${ASSISTANT_EXAMPLES.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
-      return list.map(renderAssistantEntry).join('') + (busy ? '<div class="as-entry as-assistant"><div class="as-who">Assistant</div><span class="prov-hint">Working… This can take a minute.</span></div>' : '');
+      const by = typeof working === 'string' && working ? `<span class="as-by">${esc(working)}</span>` : '';   // the model the order is with
+      return list.map(renderAssistantEntry).join('') + (busy ? `<div class="as-entry as-assistant"><div class="as-who">Assistant${by}</div><span class="prov-hint">Working… This can take a minute.</span></div>` : '');
     }
     // The last conversations, to open again; the one that is open is marked.
     function renderAssistantChats(chats, open, busy) {
@@ -2475,8 +2561,12 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
     // Everything of the tab that changes is drawn from what is known now.
     function drawAssistant() {
       const ready = !!(assistantInfo && assistantInfo.configured), entries = document.getElementById('as-entries');
-      entries.innerHTML = renderAssistantEntries(assistantEntries, assistantBusy);
+      const pick = assistantPick(assistantInfo, assistantModel);
+      entries.innerHTML = renderAssistantEntries(assistantEntries, assistantBusy, pick ? pick.label : '');
       entries.scrollTop = entries.scrollHeight;   // the newest turn is the one in view
+      document.getElementById('as-model').innerHTML = renderAssistantModels(assistantInfo, assistantModel);
+      document.getElementById('as-model').disabled = assistantBusy || !ready;
+      document.getElementById('as-goes').innerHTML = renderAssistantGoes(pick);
       document.getElementById('as-chats').innerHTML = renderAssistantChats(assistantInfo && assistantInfo.chats, assistantChat, assistantBusy);
       document.getElementById('as-made').innerHTML = renderAssistantMade(assistantMade, assistantMadeError);
       for (const id of ['as-text', 'as-send', 'as-new']) document.getElementById(id).disabled = assistantBusy || !ready;
@@ -2489,12 +2579,20 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
       if (at < 0) assistantMade.unshift(p); else assistantMade[at] = p;
     }
 
+    // A model is chosen in the list: the next order goes to it, in the conversation that is open. This browser
+    // remembers the choice (where it may keep anything).
+    function pickAssistantModel(id) {
+      assistantModel = typeof id === 'string' && id ? id : null;
+      try { if (assistantModel) localStorage.setItem('assistant-model', assistantModel); } catch (e) { /* nothing is kept: the choice holds while the page is open */ }
+      drawAssistant();
+    }
     // The tab is opened: is the assistant set up, the last conversations, and what it made. A conversation that is
     // open stays as it is.
     async function loadAssistant() {
       const status = document.getElementById('as-status');
       const info = await assistantFetch('GET', '/assistant');
       assistantInfo = info && !info.error && typeof info.configured === 'boolean' ? info : null;
+      if (assistantModel === null) { try { assistantModel = localStorage.getItem('assistant-model') || null; } catch (e) { /* the server's own model then */ } }
       status.classList.remove('loading');
       status.innerHTML = renderAssistantStatus(assistantInfo, info && info.error);
       document.getElementById('as-chat-section').style.display = assistantInfo && assistantInfo.configured ? '' : 'none';
@@ -2551,7 +2649,8 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
       assistantEntries.push({ role: 'you', text });
       assistantBusy = true; input.value = '';
       drawAssistant();
-      const data = await assistantFetch('POST', '/assistant/ask', { chat_id: assistantChat, text });
+      const pick = assistantPick(assistantInfo, assistantModel);   // a server that names no models asks its own
+      const data = await assistantFetch('POST', '/assistant/ask', { chat_id: assistantChat, text, ...(pick ? { model: pick.id } : {}) });
       assistantBusy = false;
       if (!data || data.error || typeof data.reply !== 'string') {
         assistantEntries.pop();
@@ -2572,7 +2671,7 @@ function verify(secret, req, rawBody) {          // rawBody: Buffer or string of
       }
       assistantChat = assistantId(data.chat_id) || assistantChat;
       const proposals = Array.isArray(data.proposals) ? data.proposals.filter(p => p && typeof p === 'object') : [];
-      assistantEntries.push({ role: 'assistant', text: data.reply, looked_at: Array.isArray(data.looked_at) ? data.looked_at : [], proposals });
+      assistantEntries.push({ role: 'assistant', text: data.reply, looked_at: Array.isArray(data.looked_at) ? data.looked_at : [], proposals, ...(typeof data.model === 'string' && data.model ? { model: data.model } : {}) });
       for (const p of proposals) assistantPut(p);
       await refreshAssistantChats();
       drawAssistant();

@@ -18,6 +18,8 @@ const { read, sliceFn, sliceConst, loadFns } = require('../helpers/client-fn');
 const html = read('public/index.html');
 const core = read('public/js/core.js');
 const page = read('public/js/journey.js');
+const pickJs = read('public/js/journey-pick.js');   // the list of workflows above the board: its second group is this file's
+const PICK_FNS = ['journeyPickSteps', 'journeyPickButtonHtml', 'journeyPickEntries', 'journeyPickMatches', 'journeyPickItemHtml', 'journeyPickListHtml'];
 const startJs = read('public/js/journey-start.js');   // a box says what its start is (Part 9): its file rides along
 const js   = read('public/js/journey-fixed.js');
 const css  = read('public/style.css');
@@ -43,6 +45,7 @@ const extra = [
   page.match(/^const JOURNEY_ARROW = .*$/m)[0],
   ...['JOURNEY_FIXED_SOURCES', 'JOURNEY_FIXED_SERVICES', 'JOURNEY_FIXED_NAMES', 'JOURNEY_FIXED_KINDS', 'JOURNEY_FIXED_ICONS', 'JOURNEY_FIXED_BLOCKED', 'JOURNEY_FIXED_ERRORS'].map(n => sliceConst('public/js/journey-fixed.js', n)),
   ...PAGE_FNS.map(n => sliceFn(page, n, 'journey.js')),
+  ...PICK_FNS.map(n => sliceFn(pickJs, n, 'journey-pick.js')),
   ...['JOURNEY_TRIGGERS', 'JOURNEY_RESULT_KEYS', 'JOURNEY_DOC_KEYS', 'JOURNEY_URGENCY_KEYS', 'JOURNEY_DAY_KEYS', 'JOURNEY_STOP_ON_KEYS'].map(n => sliceConst('public/js/journey-start.js', n)),
   'let journeyDealFields = [], journeyContactFields = [];',
   ...['journeyStartUses', 'journeyStartHours', 'journeyStartDays'].map(n => startJs.match(new RegExp(`^const ${n} = .*$`, 'm'))[0]),
@@ -64,12 +67,12 @@ const extra = [
    function __offline(v) { __throw = v; }
    function __page() { return { log: __log, els: __els }; }`,
 ].join('\n');
-const NAMES = ['resetJourneyFixed', 'loadJourneyFixed', 'journeyFixedShown', 'journeyFixedPick', 'journeyFixedName', 'journeyFixedOptionsHtml', 'journeyFixedStageId', 'journeyFixedSteps', 'journeyFixedStepText',
+const NAMES = ['resetJourneyFixed', 'loadJourneyFixed', 'journeyFixedShown', 'journeyFixedPick', 'journeyFixedName', 'journeyFixedStageId', 'journeyFixedSteps', 'journeyFixedStepText',
   'journeyFixedStepHtml', 'journeyFixedBoardHtml', 'journeyFixedToolbarHtml', 'journeyFixedErrorText', 'setJourneyFixedActive', 'openJourneyFixedSettings'];
 const F = loadFns('public/js/journey-fixed.js', NAMES, {
   state: { currentLang: 'en', pipelines: [], journeyFlows: [], journeyWebhooks: [], journeyManage: false, journeyLimits: { flows: 20, nodes: 60 }, journeyFlowId: null, journeyFonio: false, journeyDrag: null,
     journeyDragEnd: 0, journeyFixed: [], journeyFixedKey: null, currentWebhookId: null },
-  extra, expose: [...PAGE_FNS, '__state', '__reset', '__offline', '__page'],
+  extra, expose: [...PAGE_FNS, ...PICK_FNS, '__state', '__reset', '__offline', '__page'],
 });
 
 const SALES = { id: 3, name: 'Sales', stages: [{ id: 31, name: 'New' }, { id: 32, name: 'Booked' }] };
@@ -102,7 +105,7 @@ describe('markup and wiring', () => {
     assert.ok(html.indexOf('<script src="js/journey.js">') < html.indexOf('<script src="js/journey-fixed.js">'));
   });
   test('the page asks for this file\'s part and works without it', () => {
-    for (const fn of ['loadJourneyFixed', 'journeyFixedShown', 'journeyFixedPick', 'journeyFixedOptionsHtml', 'resetJourneyFixed']) {
+    for (const fn of ['loadJourneyFixed', 'journeyFixedShown', 'journeyFixedPick', 'resetJourneyFixed']) {
       assert.ok(page.includes(`typeof ${fn} === 'function'`), fn);
       assert.equal(count(js, `function ${fn}(`), 1, fn);
     }
@@ -138,7 +141,7 @@ describe('both dictionaries', () => {
   test('every key the file names exists in English and German, and none is left unused', () => {
     assert.ok(used.length >= 60, `the file's own keys (${used.length})`);
     for (const k of [...used, 'jr_group_own', 'jr_on', 'jr_off', 'jr_switch_aria', 'jr_kind_start', 'jr_err_forbidden', 'jr_err_generic']) { assert.ok(dict.en[k], `en: ${k}`); assert.ok(dict.de[k], `de: ${k}`); }
-    assert.deepEqual(Object.keys(dict.en).filter(k => k.startsWith('jx_') && !used.includes(k)), []);
+    assert.deepEqual(Object.keys(dict.en).filter(k => k.startsWith('jx_') && !used.includes(k) && !pickJs.includes(`'${k}'`)), [], 'the heading of the group is said by the list of workflows (journey-pick.js)');
     assert.deepEqual(Object.keys(dict.de).filter(k => k.startsWith('jx_')).sort(), Object.keys(dict.en).filter(k => k.startsWith('jx_')).sort());
     assert.ok(!used.some(k => k.endsWith('_')), 'no key is put together at run time');
     for (let d = 1; d <= 7; d++) assert.ok(dict.en['fonio_day_' + d] && dict.de['fonio_day_' + d], `the weekday ${d}`);
@@ -165,28 +168,30 @@ describe('the list of workflows', () => {
     assert.deepEqual(ALL.map(F.journeyFixedName), ['fonio: Lead über einen Lead-Webhook', 'fonio: Deal von Hand angelegt', 'Lead-Webhook: Website form', 'Upgrads Engine: Übergabe', 'Cal.com: Buchung']);
   });
   test('two groups: the workspace\'s own workflows, and those from integrations; the shown one is selected', () => {
+    // the list itself is journey-pick.js (tests/client/journey-pick.test.js); here: what this file gives it
     fill({ flows: [OWN], shown: 10 });
-    let bar = F.journeyToolbarHtml();
-    assert.match(bar, /^<select class="select select-sm jr-pick" aria-label="Workflow" onchange="setJourneyFlow\(this\.value\)"><optgroup label="Own workflows"><option value="10" selected>Nurture<\/option><\/optgroup><optgroup label="From integrations"><option value="fx:fonio-webhook">fonio: lead from a lead webhook<\/option>/);
-    assert.equal(count(bar, ' selected'), 1);
-    assert.equal(count(bar, '<option value="fx:'), 5);
+    assert.match(F.journeyToolbarHtml(), /^<button type="button" class="jr-pick" id="journey-pick" [^>]*>.*<span class="jr-pick-name">Nurture<\/span>/);
+    let list = F.journeyPickEntries();
+    assert.deepEqual(list.map(e => [e.group, e.value, e.name, e.current]), [['own', '10', 'Nurture', true], ['fixed', 'fx:fonio-webhook', 'fonio: lead from a lead webhook', false], ['fixed', 'fx:fonio-manual', 'fonio: deal created by hand', false],
+      ['fixed', 'fx:webhook-5', 'Lead webhook: Website form', false], ['fixed', 'fx:engine', 'Upgrads Engine: hand-over', false], ['fixed', 'fx:calcom', 'Cal.com: booking', false]]);
     fill({ flows: [OWN], shown: 10, key: 'engine' });
-    bar = F.journeyToolbarHtml();
-    assert.match(bar, /<option value="10">Nurture<\/option>/, 'the own workflow is no longer the selected one');
-    assert.match(bar, /<option value="fx:engine" selected>Upgrads Engine: hand-over<\/option>/);
-    assert.equal(count(bar, ' selected'), 1);
+    assert.match(F.journeyToolbarHtml(), /<span class="jr-pick-name">Upgrads Engine: hand-over<\/span>/);
+    list = F.journeyPickEntries();
+    assert.deepEqual(list.filter(e => e.current).map(e => e.value), ['fx:engine'], 'the own workflow is no longer the shown one');
   });
   test('no workflow of its own yet: the group from integrations alone, and its first one is shown', () => {
     fill();
     assert.equal(F.journeyFixedShown().key, 'fonio-webhook');
-    const bar = F.journeyToolbarHtml();
-    assert.doesNotMatch(bar, /Own workflows/);
-    assert.match(bar, /<optgroup label="From integrations"><option value="fx:fonio-webhook" selected>/);
+    assert.match(F.journeyToolbarHtml(), /<span class="jr-pick-name">fonio: lead from a lead webhook<\/span>/);
+    const list = F.journeyPickListHtml(F.journeyPickEntries());
+    assert.doesNotMatch(list, /Own workflows/);
+    assert.match(list, /^<div class="menu-label jr-pick-head"><span>From integrations<\/span><span class="jr-pick-n">5<\/span><\/div><button type="button" class="menu-item jr-pick-item is-current" role="option" aria-selected="true" data-value="fx:fonio-webhook">/);
   });
   test('no integration set up: the list is the workspace\'s own, exactly as without this file; with nothing at all there is no list', () => {
     fill({ flows: [OWN], shown: 10, fixed: [] });
-    assert.equal(F.journeyFixedOptionsHtml(), '');
-    assert.match(F.journeyToolbarHtml(), /^<select class="select select-sm jr-pick" aria-label="Workflow" onchange="setJourneyFlow\(this\.value\)"><option value="10" selected>Nurture<\/option><\/select>/);
+    assert.deepEqual(F.journeyPickEntries().map(e => [e.group, e.value]), [['own', '10']]);
+    assert.doesNotMatch(F.journeyPickListHtml(F.journeyPickEntries()), /From integrations/);
+    assert.match(F.journeyToolbarHtml(), /^<button type="button" class="jr-pick" id="journey-pick" /);
     fill({ fixed: [] });
     assert.equal(F.journeyFixedShown(), null);
     assert.equal(F.journeyToolbarHtml(), '');
@@ -213,9 +218,10 @@ describe('the list of workflows', () => {
   });
   test('a webhook\'s name is text in the list', () => {
     fill({ fixed: [{ ...HOOK5, name: '<img src=x onerror=alert(1)>"' }] });
-    const out = F.journeyFixedOptionsHtml();
-    assert.doesNotMatch(out, /<img/);
-    assert.match(out, /Lead webhook: &lt;img src=x onerror=alert\(1\)&gt;&quot;/);
+    for (const out of [F.journeyPickListHtml(F.journeyPickEntries()), F.journeyToolbarHtml()]) {
+      assert.doesNotMatch(out, /<img/);
+      assert.match(out, /Lead webhook: &lt;img src=x onerror=alert\(1\)&gt;&quot;/);
+    }
   });
 });
 
@@ -389,7 +395,7 @@ describe('a fixed workflow on the page', () => {
     const els = F.__page().els;
     assert.match(els['journey-board'].innerHTML, /^<div class="jx-wrap"><ol class="jx-chain" aria-label="Lead webhook: Website form">/);
     assert.match(els['journey-board'].innerHTML, /The workflow &quot;Nurture&quot; starts/, 'the own workflow that takes this webhook\'s leads in');
-    assert.match(els['journey-toolbar'].innerHTML, /<option value="fx:webhook-5" selected>/);
+    assert.match(els['journey-toolbar'].innerHTML, /<span class="jr-pick-name">Lead webhook: Website form<\/span>/);
     assert.match(els['journey-actions'].innerHTML, /journeyNameWindow\(null\)/, '"New workflow" stays');
     F.setJourneyFlow('10');
     assert.match(F.__page().els['journey-board'].innerHTML, /^<div class="jr-canvas can-edit"/);

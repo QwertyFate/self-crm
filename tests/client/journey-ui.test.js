@@ -43,6 +43,8 @@ const extra = [
   ...['JOURNEY_VAR_GROUPS', 'JOURNEY_VAR_ALIASES', 'JOURNEY_VAR_PREFIXES', 'JOURNEY_VAR_KINDS', 'JOURNEY_VAR_QUICK', 'JOURNEY_VAR_GROUP_KEYS', 'JOURNEY_VAR_KEYS', 'JOURNEY_VAR_SAMPLE'].map(n => sliceConst('public/js/journey-vars.js', n)),
   ...['journeyVarOf', 'journeyVarHas', 'journeyVarWord', 'journeyVarList', 'journeyVarZone', 'journeyVarClock', 'journeyVarSample', 'journeyVarFill', 'journeyVarUnknown', 'journeyVarInsert', 'journeyVarBarHtml', 'journeyVarWire'].map(n => sliceFn(read('public/js/journey-vars.js'), n, 'journey-vars.js')),
   js.match(/^const JOURNEY_ARROW = .*$/m)[0],
+  // the list of workflows above the board (journey-pick.js): the toolbar begins with its button; its own tests are journey-pick.test.js
+  ...['journeyPickSteps', 'journeyPickButtonHtml', 'journeyPickEntries', 'journeyPickMatches', 'journeyPickItemHtml', 'journeyPickListHtml'].map(n => sliceFn(read('public/js/journey-pick.js'), n, 'journey-pick.js')),
   js.match(/^const journeyClamp = .*$/m)[0],
   js.match(/^const journeyOption = .*$/m)[0],
   // the start (journey-start.js, Part 9): a box says what its start is, so its file rides along; its own tests are journey-start-ui.test.js
@@ -154,7 +156,8 @@ describe('both dictionaries', () => {
     const built = [...['start', ...ACTIONS].map(k => 'jr_kind_' + k), ...Object.keys(constOf('JOURNEY_UNITS')).map(u => 'jr_unit_' + u), 'jr_sub', 'nav_journey'];
     assert.ok(used.length >= 60, `the page's own keys (${used.length})`);
     for (const k of [...used, ...built]) { assert.ok(dict.en[k], `en: ${k}`); assert.ok(dict.de[k], `de: ${k}`); }
-    assert.deepEqual(Object.keys(dict.en).filter(k => k.startsWith('jr_') && !used.includes(k) && !prefixes.some(p => k.startsWith(p)) && !html.includes(`"${k}"`)), []);
+    assert.deepEqual(Object.keys(dict.en).filter(k => k.startsWith('jr_') && !used.includes(k) && !prefixes.some(p => k.startsWith(p)) && !html.includes(`"${k}"`)
+      && !read('public/js/journey-pick.js').includes(`'${k}'`)), [], 'two of the page\'s words are said by the list of workflows (journey-pick.js)');
   });
   test('German speaks to nobody in particular: no du, no Sie', () => {
     for (const k of Object.keys(dict.de).filter(x => x.startsWith('jr_') || x === 'nav_journey')) assert.doesNotMatch(dict.de[k], /\b(du|dein|deine|deinen|dir|dich|Sie|Ihr|Ihre|Ihren|Ihnen)\b/, `${k}: ${dict.de[k]}`);
@@ -304,7 +307,8 @@ describe('the board', () => {
   test('above it: the workflows to choose from, whether the shown one runs, its activity — and for an owner or admin the switch, "Rename" and "Delete workflow"', () => {
     fill({ manage: true, shown: 11 });
     let bar = F.journeyToolbarHtml();
-    assert.match(bar, /<select class="select select-sm jr-pick" aria-label="Workflow" onchange="setJourneyFlow\(this\.value\)"><option value="10">New lead<\/option><option value="11" selected>No-show<\/option><\/select>/);
+    assert.match(bar, /^<button type="button" class="jr-pick" id="journey-pick" aria-haspopup="listbox" aria-expanded="false" aria-label="Choose a workflow – shown: No-show" onclick="openJourneyPick\(this\)">.*<span class="jr-pick-name">No-show<\/span>.*<\/button><label class="jr-run">/);
+    assert.doesNotMatch(bar, /<select/, 'the plain list is gone');
     assert.match(bar, /<label class="jr-run"><input type="checkbox" class="switch" aria-label="The workflow runs" onchange="setJourneyActive\(this\.checked\)"><span>Off<\/span><\/label>/);
     assert.match(bar, /onclick="openJourneyActivity\(\)">.*<span>Activity<\/span>/);
     assert.match(bar, /onclick="journeyNameWindow\(journeyFlow\(\)\)">.*<span>Rename<\/span>/); assert.match(bar, /onclick="deleteJourneyFlow\(\)">.*<span>Delete workflow<\/span>/);

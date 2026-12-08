@@ -8,7 +8,7 @@
    LOOK and it can PROPOSE — and that is not a promise it is asked to keep: it
    is all there is. This file is the looking.
 
-   FOUR TOOLS, and no others (TOOLS):
+   SEVEN TOOLS, and no others (TOOLS) — six that read and one that proposes:
      list_workspaces    every workspace with how much is in it — counts only
      workspace_setup    one workspace's structure: its pipelines and stages,
                         the fields of its deals and of its contacts, its lead
@@ -16,26 +16,37 @@
                         is connected (yes / no) and its workflows
      read_workflow      one workflow of a workspace with its boxes, as the
                         Workflows page itself is given them
+     workspace_tables   ┐ a workspace's DATA, since Part 2 (2026-11-25, on the
+     read_table         │ user's word): the tables of a workspace, rows of one
+     count_table        ┘ of them, and counts. They live in
+                        utils/assistant-data.js, which says what is kept back
+                        and why nothing there can change a row; this file only
+                        hands them on (READ_TOOLS, runRead, summary).
      propose_workflow   only DEFINED here (its name, what it is for, the shape
                         of what it takes): running it is the route's, which
                         checks the workflow with the journey's own checks and
                         keeps it as a proposal. It writes nothing into a
-                        workspace.
+                        workspace. It is still the ONLY thing the assistant
+                        can add.
 
-   WHAT IS NEVER READ. Everything Claude reads leaves this server, so only
-   structure is read: no row of a contact, a deal, an activity or a note (they
-   are COUNTED, in list_workspaces, and nothing else), no email address and no
-   phone number, and no key, token, secret, hash or lead webhook key. Every
-   statement of this file stands in SQL below, each begins with SELECT, and
-   tests/unit/assistant-tools.test.js reads that list: a statement that
-   changes something, names another table or names such a column fails it.
+   THE THREE STRUCTURE TOOLS READ STRUCTURE ONLY, as before: no row of a
+   contact, a deal, an activity or a note (they are COUNTED, in
+   list_workspaces), no email address and no phone number, and no key, token,
+   secret, hash or lead webhook key. Every statement of THIS file stands in
+   SQL below, each begins with SELECT, and tests/unit/assistant-tools.test.js
+   reads that list: a statement that changes something, names another table
+   or names such a column fails it. People's data is read by the three data
+   tools and nowhere else.
 
    A WORKSPACE'S ID AND A WORKFLOW'S are whole numbers above nothing, and
    always parameters of a statement, never part of one.
 
-   Nothing here opens the database module: the pool is handed in.
+   Nothing here opens the database module: the pool is handed in. The one
+   file it requires is utils/assistant-data.js.
    ═══════════════════════════════════════════════════════════════════════════ */
 'use strict';
+
+const dataTools = require('./assistant-data');   // a workspace's own rows: three more tools that read (Part 2)
 
 // The kinds of box a workflow has beside its start, and its limits — the journey's own (routes/journey.js ACTIONS and
 // MAX_*, utils/journey-router.js). They stand here a second time because that file opens the database; the test
@@ -89,7 +100,7 @@ const ID = what => ({ type: 'integer', description: `The id of ${what}: a whole 
 const KEY = what => ({ type: ['string', 'null'], description: `${what} The key of a step in "steps", or null for "nowhere": the workflow ends there for the deal.` });
 const QUESTION = { type: ['object', 'null'], description: 'One If / else question, written exactly as a branch step\'s config ({ "test": … } with what that question needs), or null: every deal goes down this route.' };
 
-const READ_TOOLS = [
+const STRUCTURE_TOOLS = [
   {
     name: 'list_workspaces',
     description: 'Lists every workspace of the platform with its id, its name and how much is in it (the number of members, pipelines, deals, contacts and workflows — counts, nothing about any single one). Call it to find the workspace the admin means, or its id, before anything else is looked up.',
@@ -106,6 +117,8 @@ const READ_TOOLS = [
     input_schema: { type: 'object', properties: { workspace_id: ID('the workspace'), flow_id: ID('the workflow, as workspace_setup lists it') }, required: ['workspace_id', 'flow_id'], additionalProperties: false },
   },
 ];
+// Everything that reads: the structure, then the data.
+const READ_TOOLS = [...STRUCTURE_TOOLS, ...dataTools.TOOLS];
 
 // What it takes is the SPEC of utils/journey-create.js plus where it is for, why, and what the admin should know.
 // Not strict: a box's settings are a free-form object, checked by the journey's own checks when it is proposed.
@@ -171,7 +184,7 @@ const PROPOSE_TOOL = {
 };
 const TOOLS = [...READ_TOOLS, PROPOSE_TOOL];
 
-// ── running the three that read ─────────────────────────────────────────────
+// ── running the ones that read ──────────────────────────────────────────────
 const idOf = v => (typeof v === 'number' && Number.isInteger(v) && v > 0 && v < 2147483647 ? v : null);
 const NO_WORKSPACE = 'There is no workspace with that id. list_workspaces shows the ones there are.';
 // A field as it is told: its key, its label, its type and — where it has fixed choices — the choices, as short texts.
@@ -218,11 +231,12 @@ async function readWorkflow(pool, wid, flowId) {
     nodes: nodes.map(n => ({ id: n.id, kind: n.kind, title: n.title, body: n.body, wait_minutes: n.wait_minutes, config: n.config, next_id: n.next_id, x: n.x, y: n.y, else_id: n.else_id })) };
 }
 
-// One of the three reading tools: { ok: true, data } — or { ok: false, error } with a sentence Claude can act on. A
+// One of the reading tools: { ok: true, data } — or { ok: false, error } with a sentence Claude can act on. A
 // name that is none of them, or an input that is no id, is such an error and never a throw (what the database itself
-// throws is thrown on: that is the server's to know about).
+// throws is thrown on: that is the server's to know about). The three data tools are run where they live.
 async function runRead(pool, name, input) {
   const i = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  if (dataTools.NAMES.includes(name)) return dataTools.run(pool, name, i);
   if (name === 'list_workspaces') return { ok: true, data: await listWorkspaces(pool) };
   if (name === 'workspace_setup' || name === 'read_workflow') {
     const wid = idOf(i.workspace_id);
@@ -247,6 +261,7 @@ function summary(name, input, data) {
   if (name === 'list_workspaces') return Array.isArray(data) ? `Looked at the list of workspaces (${data.length})` : 'Looked at the list of workspaces';
   if (name === 'workspace_setup') return data && data.workspace ? `Looked at the setup of "${said(data.workspace.name)}"` : `Looked for a workspace with the id ${said(i.workspace_id)} and found none`;
   if (name === 'read_workflow') return data && typeof data.name === 'string' ? `Read the workflow "${said(data.name)}"` : `Looked for a workflow with the id ${said(i.flow_id)} and found none`;
+  if (dataTools.NAMES.includes(name)) return dataTools.summary(name, i, data);
   if (name === 'propose_workflow') return `Proposed the workflow "${said(i.name)}"`;
   return `Asked for "${said(name)}", which there is not`;
 }

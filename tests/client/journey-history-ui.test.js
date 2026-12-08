@@ -61,6 +61,8 @@ const extra = [
      for (const o of [__els, __parts, __handlers]) for (const k of Object.keys(o)) delete o[k]; }
    function __opt(k, v) { if (k === 'answer') __answer = v; else if (k === 'connected') __connected = v; }
    function __page() { return { log: __log, els: __els, parts: __parts, handlers: __handlers, groups: __groups }; }`,
+  // the list of workflows above the board (journey-pick.js): the toolbar begins with its button (tests/client/journey-pick.test.js)
+  sliceFn(read('public/js/journey-pick.js'), 'journeyPickButtonHtml', 'journey-pick.js'),
 ].join('\n');
 const NAMES = ['journeyErrorText', 'journeySend', 'journeyWhen', 'journeyStepText', 'journeyDetailText', 'journeyActivityHtml', 'openJourneyActivity', 'journeyFlow', 'journeyToolbarHtml', 'journeyDrawLines', 'renderJourney'];
 const F = loadFns('public/js/journey.js', NAMES, {

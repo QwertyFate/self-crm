@@ -14,6 +14,11 @@
   "engines": {
     "node": ">=22"
   },
+  "nodemonConfig": {
+    "ignore": [
+      "data/*"
+    ]
+  },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.13.0",
     "@supabase/supabase-js": "^2.106.0",

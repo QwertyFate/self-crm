@@ -42,7 +42,8 @@ const STUBS = `
   const dvActPreviewHtml = dvActHtml; const dvNoteMoreHtml = () => '';   // NOTETAKER_AI Part 9: a note here is short, so its preview is the note
   const fmtEURShort = v => v + '€'; let currentLang = 'en';
   // Part 11 (Cal.com): a note is never a live meeting here, so the guarded delete runs the plain path
-  const dvIsLiveMeeting = () => false; const dvDeleteActivityGuarded = async (a, n, { plain }) => plain(); const openCalcomBooking = () => {}; const cancelCalcomMeeting = () => {};
+  const dvIsLiveMeeting = () => false; const dvIsLiveBooking = () => false; const dvMoveLabel = () => 'cal_resched_btn';   // CALENDLY Part 5: nor a Calendly meeting
+  const dvDeleteActivityGuarded = async (a, n, { plain }) => plain(); const openCalcomBooking = () => {}; const cancelCalcomMeeting = () => {};
   const dvJoinRow = () => ''; const dvJoinButton = () => '';   // Part 12: a note has no meeting link, so no button
   let __defer = false; const __gets = []; function __deferGets(v) { __defer = v; } function __resolveGet(i, rows) { const g = __gets[i]; __gets[i] = null; g.res(rows); }
   const __calls = []; const api = { get: async u => { __calls.push(['get', u]); if (__defer) return new Promise(res => __gets.push({ u, res })); return []; }, post: async (u, b) => { __calls.push(['post', u, b]); return { id: 777 }; }, del: async u => { __calls.push(['del', u]); return { success: true }; } };

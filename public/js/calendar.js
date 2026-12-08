@@ -509,10 +509,11 @@ function openCalendarEventDetail(uid) {
         onchange="toggleCalendarDone('${e.uid}', this.checked)"><span>${esc(t('cal_mark_done'))}</span></label>
       <div class="cal-note">${dvActHtml(e.content) || `<span class="muted">${esc(t('cal_no_details'))}</span>`}</div>
     </div>`,
-    footer: `${dvJoinButton(e, 'btn btn-primary')}${dvIsLiveMeeting(e) ? `<button class="btn btn-secondary" data-cal-resched>${icon('refresh')}${esc(t('cal_resched_btn'))}</button><button class="btn btn-danger-ghost" data-cal-cancel>${icon('x')}${esc(t('cal_cancel_btn'))}</button>` : ''}<button class="btn btn-secondary" data-close>${esc(t('btn_close'))}</button>`,
+    footer: `${dvJoinButton(e, 'btn btn-primary')}${dvIsLiveBooking(e) ? `<button class="btn btn-secondary" data-cal-resched>${icon('refresh')}${esc(dvMoveLabel(e))}</button><button class="btn btn-danger-ghost" data-cal-cancel>${icon('x')}${esc(t('cal_cancel_btn'))}</button>` : ''}<button class="btn btn-secondary" data-close>${esc(t('btn_close'))}</button>`,
   });
-  // a booked meeting can be moved or cancelled from here (detail-views.js); the calendar reloads after
-  if (dvIsLiveMeeting(e)) {
+  // a booked meeting can be moved or cancelled from here (detail-views.js); the calendar reloads after. A Calendly
+  // meeting too: it is cancelled the same way and moved on Calendly's own page.
+  if (dvIsLiveBooking(e)) {
     const entry = { id: e.id, source: e.source, calcom_uid: e.calcom_uid, calcom_event_type_id: e.calcom_event_type_id, event_date: e.stored_date, event_time: e.stored_time, event_tz: e.event_tz, cancelled_at: e.cancelled_at, contact_id: e.contact_id, contact_name: e.contact_name, deal_id: e.deal_id };
     const who = { id: e.contact_id, name: e.contact_name || t('lbl_contact') };
     on(calDetailModal.el, 'click', '[data-cal-resched]', () => { const m = calDetailModal; calDetailModal = null; m.close(); openCalcomBooking({ reschedule: entry, contact: who, dealId: e.deal_id || null, onBooked: () => renderCalendar() }); });

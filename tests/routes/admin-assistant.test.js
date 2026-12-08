@@ -10,8 +10,27 @@
 // (routes/journey.js) are the real ones. Nothing leaves the machine.
 const { test, describe, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { loadRoute, serve, inject } = require('../helpers/load-route');
 const { read } = require('../helpers/client-fn');
+
+// Part 3 (2026-11-27): a conversation is kept in a JSON file (utils/assistant-store.js — the real one, on a folder
+// made for this run). A row of the stand-in database has two sides since: `column` — what the database holds, which
+// is all its statements ever hand out — and `messages` — the conversation as it is KEPT: its file where there is
+// one, else the column, without the name of the model on the assistant's entries (`kept(id)` reads it with them).
+// So what a test says about "what is kept" still holds, wherever it is kept.
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-route-'));
+const fileOf = id => path.join(DIR, `chat-${id}.json`);
+const kept = id => (fs.existsSync(fileOf(id)) ? JSON.parse(fs.readFileSync(fileOf(id), 'utf8')).messages : null);
+const plain = list => list.map(m => { if (!m || m.role !== 'assistant') return m; const { model, ...rest } = m; return rest; });
+const row = c => {
+  let column = c.messages;
+  Object.defineProperty(c, 'column', { get: () => column, set: v => { column = v; } });
+  Object.defineProperty(c, 'messages', { enumerable: true, get: () => { const k = kept(c.id); return k ? plain(k) : column; }, set: v => { column = v; } });
+  return c;
+};
 
 const flat = sql => String(sql).replace(/\s+/g, ' ').trim();
 const COLS = 'id, chat_id, workspace_id, workspace_name, name, asked, explain, spec, view, notes, status, flow_id, created_at, made_at, undone_at';
@@ -24,13 +43,13 @@ const STATEMENTS = new Map([
   on("UPDATE assistant_chats SET busy_at = NOW() WHERE id = $1 AND (busy_at IS NULL OR busy_at < NOW() - INTERVAL '5 minutes') RETURNING id, messages", p => {
     const c = state.chats.find(x => x.id === p[0] && (x.busy_at === null || x.busy_at < state.clock - 300));
     if (!c) return { rows: [] };
-    c.busy_at = state.clock; return { rows: [{ id: c.id, messages: JSON.parse(JSON.stringify(c.messages)) }] };
+    c.busy_at = state.clock; return { rows: [{ id: c.id, messages: JSON.parse(JSON.stringify(c.column)) }] };
   }),
   on('SELECT id FROM assistant_chats WHERE id = $1', p => ({ rows: state.chats.filter(c => c.id === p[0]).map(c => ({ id: c.id })) })),
-  on('INSERT INTO assistant_chats (title, busy_at) VALUES ($1, NOW()) RETURNING id', p => { const c = { id: 100 + state.chats.length, title: p[0], messages: [], busy_at: state.clock, updated_at: state.clock }; state.chats.push(c); return { rows: [{ id: c.id }] }; }),
-  on('UPDATE assistant_chats SET messages = $2::jsonb, busy_at = NULL, updated_at = NOW() WHERE id = $1', p => { const c = state.chats.find(x => x.id === p[0]); Object.assign(c, { messages: JSON.parse(p[1]), busy_at: null, updated_at: state.clock }); return { rows: [], rowCount: 1 }; }),
+  on('INSERT INTO assistant_chats (title, busy_at) VALUES ($1, NOW()) RETURNING id', p => { const c = row({ id: 100 + state.chats.length, title: p[0], messages: [], busy_at: state.clock, updated_at: state.clock }); state.chats.push(c); return { rows: [{ id: c.id }] }; }),
+  on('UPDATE assistant_chats SET busy_at = NULL, updated_at = NOW() WHERE id = $1', p => { const c = state.chats.find(x => x.id === p[0]); Object.assign(c, { busy_at: null, updated_at: state.clock }); return { rows: [], rowCount: 1 }; }),
   on('UPDATE assistant_chats SET busy_at = NULL WHERE id = $1', p => { const c = state.chats.find(x => x.id === p[0]); if (c) c.busy_at = null; return { rows: [], rowCount: c ? 1 : 0 }; }),
-  on('SELECT id, title, messages FROM assistant_chats WHERE id = $1', p => ({ rows: state.chats.filter(c => c.id === p[0]).map(c => ({ id: c.id, title: c.title, messages: c.messages })) })),
+  on('SELECT id, title, messages FROM assistant_chats WHERE id = $1', p => ({ rows: state.chats.filter(c => c.id === p[0]).map(c => ({ id: c.id, title: c.title, messages: c.column })) })),
   on('SELECT id, name FROM workspaces WHERE id = $1', p => ({ rows: state.workspaces.filter(w => w.id === p[0]) })),
   on("SELECT timezone FROM users WHERE workspace_id = $1 AND role = 'owner' ORDER BY id LIMIT 1", p => ({ rows: state.owners.filter(o => o.workspace_id === p[0]).slice(0, 1).map(o => ({ timezone: o.timezone })) })),
   on('INSERT INTO assistant_proposals (chat_id, workspace_id, workspace_name, name, asked, explain, spec, view, notes) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb) RETURNING id', p => {
@@ -88,6 +107,15 @@ const claude = { beta: { messages: { create: async req => {
   if (out instanceof Error) throw out;
   return out;
 } } } };
+// DeepSeek: the same script, asked on the plain messages.create — what it was asked is written down apart.
+const deepseek = { messages: { create: async req => {
+  state.deepAsked.push(JSON.parse(JSON.stringify(req)));
+  const next = state.script.shift();
+  if (!next) throw new Error('the script is at its end');
+  const out = typeof next === 'function' ? await next(req) : next;
+  if (out instanceof Error) throw out;
+  return out;
+} } };
 const text = t => ({ type: 'text', text: t });
 const use = (id, name, input = {}) => ({ type: 'tool_use', id, name, input });
 const thinking = { type: 'thinking', thinking: '', signature: 'sig' };
@@ -100,25 +128,28 @@ const SPEC = (more = {}) => ({ workspace_id: 7, name: ' Welcome new leads ', exp
 const planOf = spec => ({ start: spec.start.config, next: spec.start.next, steps: spec.steps });
 
 const saved = {};
-const ENV = ['ANTHROPIC_API_KEY', 'ASSISTANT_MODEL', 'ADMIN_SECRET'];
+const ENV = ['ANTHROPIC_API_KEY', 'ASSISTANT_MODEL', 'ADMIN_SECRET', 'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'ASSISTANT_DIR'];
 let admin, guest;
 const server = sess => serve({ '/': (req, _res, next) => { req.session = sess; next(); }, '/api/admin': loadRoute('admin-assistant.js', { pool }) });
 const ask = (body, srv = admin) => srv.request('POST', '/api/admin/assistant/ask', body);
 const chat = id => state.chats.find(c => c.id === id);
-const chatWith = (messages = [], more = {}) => { const c = { id: 40 + state.chats.length, title: 'Earlier', messages, busy_at: null, updated_at: 10, ...more }; state.chats.push(c); return c; };
+const chatWith = (messages = [], more = {}) => { const c = row({ id: 40 + state.chats.length, title: 'Earlier', messages, busy_at: null, updated_at: 10, ...more }); state.chats.push(c); return c; };
 const proposal = (more = {}) => { const p = { id: 500 + state.proposals.length, chat_id: null, workspace_id: 7, workspace_name: 'Müller & Söhne', name: 'Welcome new leads', asked: 'make it', explain: 'It greets.', spec: { name: 'Welcome new leads', start: { config: { trigger: 'lead' }, next: null, explain: 'S' }, steps: [] },
   view: { start: { label: 'Start', settings: { trigger: 'lead' }, next: null }, steps: [] }, notes: [], status: 'proposed', flow_id: null, flow_updated_at: null, created_at: 'T1', made_at: null, undone_at: null, ...more }; state.proposals.push(p); return p; };
 
 before(async () => {
   for (const k of ENV) { saved[k] = process.env[k]; delete process.env[k]; }
   process.env.ADMIN_SECRET = 'console-secret';
-  assistant.client = () => claude;
+  process.env.ASSISTANT_DIR = DIR;
+  assistant.client = provider => { state.clients.push(provider); return provider === 'deepseek' ? deepseek : claude; };
   admin = await server({ isAdmin: true }); guest = await server({});
 });
-after(async () => { await admin.close(); await guest.close(); assistant.client = realClient; for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
+after(async () => { await admin.close(); await guest.close(); assistant.client = realClient; fs.rmSync(DIR, { recursive: true, force: true }); for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
 beforeEach(() => {
-  process.env.ANTHROPIC_API_KEY = 'sk-ant-test-KEY-123'; delete process.env.ASSISTANT_MODEL;
-  Object.assign(state, { chats: [], proposals: [], sql: [], clock: 1000, broken: null, script: [], asked: [], reads: [], checks: [], creates: [], removes: [], record: [],
+  process.env.ANTHROPIC_API_KEY = 'sk-ant-test-KEY-123'; delete process.env.ASSISTANT_MODEL; delete process.env.DEEPSEEK_API_KEY;
+  process.env.ASSISTANT_DIR = DIR;
+  for (const name of fs.readdirSync(DIR)) fs.rmSync(path.join(DIR, name), { recursive: true, force: true });
+  Object.assign(state, { chats: [], proposals: [], sql: [], clock: 1000, broken: null, script: [], asked: [], deepAsked: [], clients: [], reads: [], checks: [], creates: [], removes: [], record: [],
     workspaces: [{ id: 7, name: 'Müller & Söhne' }, { id: 8, name: 'acme' }], owners: [{ workspace_id: 7, timezone: 'Europe/Lisbon' }], flows: [{ id: 900, workspace_id: 7 }],
     read: () => ({ ok: true, data: [{ id: 7, name: 'Müller & Söhne' }] }), check: (wid, spec) => ({ ok: true, plan: planOf(spec) }),
     create: () => ({ ok: true, flowId: 900, updatedAt: '2026-11-24T10:00:00.123456Z' }), remove: () => true });
@@ -159,7 +190,7 @@ describe('POST /assistant/ask: what is refused before Claude is asked', () => {
   test('not set up; no text, too long a text; a conversation that is none', async () => {
     process.env.ANTHROPIC_API_KEY = '';
     let r = await ask({ chat_id: null, text: 'hi' });
-    assert.deepEqual([r.status, r.body], [503, { error: 'The assistant is not set up on this server: ANTHROPIC_API_KEY is missing.', code: 'not_configured' }]);
+    assert.deepEqual([r.status, r.body], [503, { error: 'The assistant is not set up on this server: neither ANTHROPIC_API_KEY nor DEEPSEEK_API_KEY is set.', code: 'not_configured' }]);
     process.env.ANTHROPIC_API_KEY = 'sk-ant-test-KEY-123';
     for (const body of [{ chat_id: null }, { chat_id: null, text: '' }, { chat_id: null, text: '   \n ' }, { chat_id: null, text: 5 }, { chat_id: null, text: ['hi'] }, { chat_id: null, text: 'x'.repeat(4001) }, {}]) {
       r = await ask(body);
@@ -180,7 +211,7 @@ describe('POST /assistant/ask: an order', () => {
   test('a new conversation: Claude is asked with what it is told, the four tools and the admin\'s text; the answer comes back and the conversation is kept', async () => {
     state.script = [turn('end_turn', thinking, text('There are two workspaces.'))];
     const r = await ask({ chat_id: null, text: '  Which   workspaces are\nthere? ' + 'x'.repeat(80) + '  ' });
-    assert.deepEqual([r.status, r.body], [200, { chat_id: 100, reply: 'There are two workspaces.', looked_at: [], proposals: [] }]);
+    assert.deepEqual([r.status, r.body], [200, { chat_id: 100, reply: 'There are two workspaces.', model: 'Claude Opus 5.5', looked_at: [], proposals: [] }]);
     assert.equal(state.asked.length, 1);
     const said = 'Which   workspaces are\nthere? ' + 'x'.repeat(80);
     assert.deepEqual([state.asked[0].model, state.asked[0].system[0].text, state.asked[0].tools, state.asked[0].messages], ['claude-opus-5-5', 'THE SYSTEM TEXT', TOOLS, [{ role: 'user', content: said }]]);
@@ -238,6 +269,36 @@ describe('POST /assistant/ask: an order', () => {
     state.read = () => ({ ok: true, data: 'y'.repeat(59998) });
     await ask({ chat_id: null, text: 'read it' });
     assert.equal(state.asked[1].messages[2].content[0].content.length, 60000, 'exactly sixty thousand are not cut');
+  });
+  // Part 2 (2026-11-25): the assistant reads a workspace's data, so one order must not pour a whole table into the
+  // conversation. What an order's lookups have handed to Claude is counted; from 240 000 characters on a lookup is
+  // answered with "enough" and the database is not asked. The next order begins at nothing.
+  test('one order reads at most 240 000 characters: after that a lookup is answered with "enough" and reaches nothing', async () => {
+    const ENOUGH = 'This order has read as much as one order may. Answer from what you have, and tell the admin what is left to look at: they can ask for it in a next order.';
+    const calls = Array.from({ length: 7 }, (_, i) => use(`tu_${i}`, 'read_workflow', { n: i }));
+    state.script = [turn('tool_use', ...calls), turn('tool_use', use('tu_8', 'list_workspaces', {})), say('That was a lot.')];
+    state.read = () => ({ ok: true, data: 'z'.repeat(49998) });   // 50 000 characters an answer
+    const r = await ask({ chat_id: null, text: 'read everything' });
+    const answers = state.asked[1].messages[2].content;
+    assert.deepEqual(answers.map(a => [a.content.length, !!a.is_error]), [[50000, false], [50000, false], [50000, false], [50000, false], [50000, false], [ENOUGH.length, true], [ENOUGH.length, true]], 'five answers make 250 000: the sixth lookup is not run');
+    assert.equal(answers[5].content, ENOUGH);
+    assert.deepEqual(state.asked[2].messages[4].content.map(a => [a.content, a.is_error]), [[ENOUGH, true]], 'nor any lookup of a later turn of the same order');
+    assert.equal(state.reads.length, 5, 'the lookups that were refused never reached the tools');
+    assert.deepEqual([r.status, r.body.reply, r.body.looked_at.length], [200, 'That was a lot.', 5], 'and the console is told only what was looked at');
+    // an answer that ends exactly below the limit lets one more through, whatever its size
+    state.script = [turn('tool_use', ...calls.slice(0, 6)), say('ok')]; state.reads = []; state.asked = [];
+    let n = 0;
+    state.read = () => ({ ok: true, data: 'z'.repeat((n++ === 3 ? 89999 : 49998) - (n === 4 ? 2 : 0)) });
+    await ask({ chat_id: null, text: 'again' });
+    assert.deepEqual(state.asked[1].messages[2].content.map(a => !!a.is_error), [false, false, false, false, false, true], 'the next order begins at nothing; 150 000 + 60 000 (cut) is below, the fifth still runs, the sixth does not');
+  });
+  test('a proposal is not a lookup: it is still taken when the order has read its fill', async () => {
+    state.script = [turn('tool_use', ...Array.from({ length: 5 }, (_, i) => use(`tu_${i}`, 'read_workflow', {})), use('tu_p', 'propose_workflow', { workspace_id: 7, name: 'N', explain: 'e', start: { config: {}, next: null }, steps: [] })), say('Proposed.')];
+    state.read = () => ({ ok: true, data: 'z'.repeat(49998) });
+    const r = await ask({ chat_id: null, text: 'read and propose' });
+    const answers = state.asked[1].messages[2].content;
+    assert.match(answers[5].content, /^Proposal \d+ is shown to the admin with a Create button\./);
+    assert.equal(r.body.proposals.length, 1);
   });
 });
 
@@ -353,9 +414,9 @@ describe('POST /assistant/ask: one request at a time for a conversation', () => 
       state.script = [new TypeError('something nobody thought of')];
       assert.equal((await ask({ chat_id: c.id, text: 'hi' })).status, 500);
       assert.equal(c.busy_at, null, 'after an error of this server');
-      state.script = [say('ok')]; state.broken = t => /^UPDATE assistant_chats SET messages/.test(t);
-      assert.equal((await ask({ chat_id: c.id, text: 'hi' })).status, 500, 'the conversation could not be saved');
-      assert.deepEqual([c.busy_at, c.messages], [null, []]);
+      state.script = [say('ok')]; state.broken = t => /^UPDATE assistant_chats SET busy_at = NULL, updated_at/.test(t);
+      assert.equal((await ask({ chat_id: c.id, text: 'hi' })).status, 500, 'its row could not be written');
+      assert.deepEqual([c.busy_at, c.column, c.messages.map(m => m.role)], [null, [], ['user', 'assistant']], 'free — and what was said is in its file, whole: the order and its answer');
     } finally { console.error = realError; }
   });
 });
@@ -708,12 +769,12 @@ describe('found by the fault run', () => {
   });
   test('a new conversation that a proposal began, and that then cannot be saved, is given back: the last thing asked frees it', async () => {
     state.script = [turn('tool_use', use('tu_1', 'propose_workflow', SPEC())), say('I proposed it.')];
-    state.broken = t => /^UPDATE assistant_chats SET messages/.test(t);
+    state.broken = t => /^UPDATE assistant_chats SET busy_at = NULL, updated_at/.test(t);
     const realError = console.error; console.error = () => {};
     let r; try { r = await ask({ chat_id: null, text: 'Welcome new leads' }); } finally { console.error = realError; }
     assert.equal(r.status, 500);
     assert.deepEqual(state.sql.at(-1), { sql: 'UPDATE assistant_chats SET busy_at = NULL WHERE id = $1', params: [100] });
-    assert.deepEqual([chat(100).busy_at, chat(100).messages], [null, []], 'free again, and nothing half is in it');
+    assert.deepEqual([chat(100).busy_at, chat(100).column, chat(100).messages.map(m => m.role)], [null, [], ['user', 'assistant', 'user', 'assistant']], 'free again, and nothing half is in it: its file holds the order to its end');
     // and so is one that began only with its saving
     state.chats = []; state.sql = []; state.script = [say('ok')];
     console.error = () => {};
@@ -772,6 +833,251 @@ describe('found by the fault run', () => {
   });
 });
 
+// ── Part 3 (2026-11-27): two makers, one conversation, kept in a file ───────────────────────────────────────────
+describe('Part 3: a conversation is kept in a file, not in the database', () => {
+  test('an order: its file holds the conversation — each of the assistant\'s entries with the model that wrote it — and the database is handed none of it', async () => {
+    state.script = [turn('tool_use', thinking, use('tu_1', 'list_workspaces')), turn('end_turn', thinking, text('There are two workspaces.'))];
+    const r = await ask({ chat_id: null, text: 'Which workspaces are there?' });
+    assert.equal(r.status, 200);
+    assert.deepEqual(fs.readdirSync(DIR), ['chat-100.json']);
+    const file = JSON.parse(fs.readFileSync(fileOf(100), 'utf8'));
+    assert.deepEqual([file.version, file.chat_id, typeof file.saved_at], [1, 100, 'string']);
+    assert.deepEqual(file.messages, [
+      { role: 'user', content: 'Which workspaces are there?' },
+      { role: 'assistant', content: [thinking, use('tu_1', 'list_workspaces')], model: 'claude-opus-5-5' },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: '[{"id":7,"name":"Müller & Söhne"}]' }] },
+      { role: 'assistant', content: [thinking, text('There are two workspaces.')], model: 'claude-opus-5-5' },
+    ]);
+    assert.deepEqual(chat(100).column, [], 'the row holds its number, title, time and claim — nothing that was said');
+    const handed = JSON.stringify(state.sql.map(q => q.params));
+    assert.doesNotMatch(handed, /There are two|tool_result|thinking|claude-opus/, 'no statement carries the conversation');
+    assert.deepEqual(state.sql.map(q => q.sql), ['INSERT INTO assistant_chats (title, busy_at) VALUES ($1, NOW()) RETURNING id', 'UPDATE assistant_chats SET busy_at = NULL, updated_at = NOW() WHERE id = $1']);
+    assert.deepEqual([chat(100).busy_at, chat(100).updated_at], [null, 1000]);
+  });
+  test('a conversation from before there were files is read from its row — and goes on in a file; its row is never written again, and never emptied', async () => {
+    const before = [{ role: 'user', content: 'Which workspaces are there?' }, { role: 'assistant', content: [thinking, text('Two.')] }];
+    const c = chatWith(JSON.parse(JSON.stringify(before)));
+    assert.equal(kept(c.id), null);
+    const seen = await admin.request('GET', `/api/admin/assistant/chats/${c.id}`);
+    assert.deepEqual(seen.body.chat.entries, [{ role: 'you', text: 'Which workspaces are there?', proposals: [] }, { role: 'assistant', text: 'Two.', proposals: [] }], 'read again from its row; which model answered then is not known');
+    state.script = [say('Three pipelines.')];
+    assert.equal((await ask({ chat_id: c.id, text: 'And their pipelines?' })).status, 200);
+    assert.deepEqual(state.asked[0].messages, [...before, { role: 'user', content: 'And their pipelines?' }], 'Claude is sent it exactly as it was kept');
+    assert.deepEqual(kept(c.id), [...before, { role: 'user', content: 'And their pipelines?' }, { role: 'assistant', content: [text('Three pipelines.')], model: 'claude-opus-5-5' }]);
+    assert.deepEqual(c.column, before, 'the row is as it was');
+    assert.doesNotMatch(state.sql.map(q => q.sql).join('\n'), /SET messages|messages =/);
+  });
+  test('where there is a file, the file is the conversation — whatever the row still holds', async () => {
+    const c = chatWith([{ role: 'user', content: 'OLD in the row' }, { role: 'assistant', content: [text('old answer')] }]);
+    fs.writeFileSync(fileOf(c.id), JSON.stringify({ version: 1, chat_id: c.id, messages: [{ role: 'user', content: 'NEW in the file' }, { role: 'assistant', content: [text('new answer')], model: 'deepseek-flash' }] }));
+    const seen = await admin.request('GET', `/api/admin/assistant/chats/${c.id}`);
+    assert.deepEqual(seen.body.chat.entries, [{ role: 'you', text: 'NEW in the file', proposals: [] }, { role: 'assistant', text: 'new answer', proposals: [], model: 'DeepSeek Flash' }]);
+    state.script = [say('ok')];
+    await ask({ chat_id: c.id, text: 'go on' });
+    assert.deepEqual(state.asked[0].messages.map(m => m.content), ['NEW in the file', [text('new answer')], 'go on']);
+    assert.doesNotMatch(JSON.stringify(state.asked), /OLD in the row|old answer/);
+  });
+  test('a file that cannot be read: said — the model is not asked, the conversation is free, and the file is not written over', async () => {
+    const c = chatWith([{ role: 'user', content: 'in the row' }]);
+    fs.writeFileSync(fileOf(c.id), '{"version":1,"messages":"broken');
+    const logged = [], realError = console.error; console.error = (...a) => logged.push(a.join(' '));
+    let r, seen;
+    try { state.script = [say('never')]; r = await ask({ chat_id: c.id, text: 'hi' }); seen = await admin.request('GET', `/api/admin/assistant/chats/${c.id}`); } finally { console.error = realError; }
+    const refusal = { error: 'The file this conversation is kept in could not be read or written on this server.', code: 'file' };
+    assert.deepEqual([r.status, r.body, seen.status, seen.body], [500, refusal, 500, refusal]);
+    assert.deepEqual([state.asked.length, c.busy_at, fs.readFileSync(fileOf(c.id), 'utf8')], [0, null, '{"version":1,"messages":"broken']);
+    assert.deepEqual(logged, [`assistant: a conversation's file: the file of conversation ${c.id} is not a conversation`, `assistant: a conversation's file: the file of conversation ${c.id} is not a conversation`]);
+    assert.doesNotMatch(JSON.stringify([r.body, seen.body]), new RegExp(DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'where the file lies is not told to the console');
+  });
+  test('a file that cannot be written: said, and the conversation is free again', async () => {
+    const c = chatWith([]);
+    fs.mkdirSync(fileOf(c.id));   // a folder where its file should go
+    const realError = console.error; console.error = () => {};
+    let r; try { state.script = [say('an answer that cannot be kept')]; r = await ask({ chat_id: c.id, text: 'hi' }); } finally { console.error = realError; }
+    assert.deepEqual([r.status, r.body.code, c.busy_at, c.updated_at], [500, 'file', null, 10]);
+    assert.deepEqual(state.sql.at(-1), { sql: 'UPDATE assistant_chats SET busy_at = NULL WHERE id = $1', params: [c.id] });
+    assert.deepEqual(fs.readdirSync(DIR), [`chat-${c.id}.json`], 'and nothing half lies beside it');
+  });
+  test('an order that brought no answer writes no file at all', async () => {
+    state.script = [turn('refusal')];
+    const r = await ask({ chat_id: null, text: 'something that is declined' });
+    assert.deepEqual([r.body.code, fs.readdirSync(DIR), state.chats.length], ['declined', [], 0]);
+  });
+});
+
+describe('Part 3: two makers — the model of an order', () => {
+  const CLAUDE = ['claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-1', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+  test('GET /assistant names the models that can be asked: those of every maker whose key is set — never a key', async () => {
+    let r = await admin.request('GET', '/api/admin/assistant');
+    assert.deepEqual([r.body.configured, r.body.model, r.body.models.map(m => m.id)], [true, 'claude-opus-5-5', CLAUDE]);
+    assert.deepEqual(r.body.models[0], { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', provider: 'anthropic', provider_name: 'Anthropic' });
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456';
+    r = await admin.request('GET', '/api/admin/assistant');
+    assert.deepEqual([r.body.configured, r.body.model, r.body.models.map(m => m.id)], [true, 'claude-opus-5-5', [...CLAUDE, 'deepseek-v4-pro', 'deepseek-flash']]);
+    assert.deepEqual(r.body.models.at(-1), { id: 'deepseek-flash', label: 'DeepSeek Flash', provider: 'deepseek', provider_name: 'DeepSeek' });
+    assert.doesNotMatch(JSON.stringify(r.body), /sk-|KEY-123|KEY-456/);
+    process.env.ANTHROPIC_API_KEY = '';
+    r = await admin.request('GET', '/api/admin/assistant');
+    assert.deepEqual([r.body.configured, r.body.model, r.body.models.map(m => m.id)], [true, 'deepseek-v4-pro', ['deepseek-v4-pro', 'deepseek-flash']], 'Claude is not available: the assistant is still set up, with DeepSeek');
+    process.env.DEEPSEEK_API_KEY = '';
+    r = await admin.request('GET', '/api/admin/assistant');
+    assert.deepEqual([r.body.configured, r.body.model, r.body.models], [false, 'claude-opus-5-5', []]);
+  });
+  test('an order names its model: DeepSeek is asked — with DeepSeek\'s client, in DeepSeek\'s shape — and the answer says who answered', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456';
+    state.script = [say('Two workspaces.')];
+    const r = await ask({ chat_id: null, text: 'Which workspaces are there?', model: 'deepseek-flash' });
+    assert.deepEqual([r.status, r.body], [200, { chat_id: 100, reply: 'Two workspaces.', model: 'DeepSeek Flash', looked_at: [], proposals: [] }]);
+    assert.deepEqual([state.asked.length, state.clients], [0, ['deepseek']], 'Claude was not asked');
+    assert.deepEqual(state.deepAsked, [{ model: 'deepseek-flash', max_tokens: 16000, thinking: { type: 'adaptive' }, output_config: { effort: 'medium' }, system: 'THE SYSTEM TEXT', tools: TOOLS, messages: [{ role: 'user', content: 'Which workspaces are there?' }] }]);
+    assert.deepEqual(kept(100), [{ role: 'user', content: 'Which workspaces are there?' }, { role: 'assistant', content: [text('Two workspaces.')], model: 'deepseek-flash' }]);
+    assert.doesNotMatch(JSON.stringify(r.body), /sk-|KEY-456/);
+  });
+  test('each of the models that can be asked is asked when it is named — Claude\'s through Claude\'s client', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456';
+    for (const [model, label, provider] of [['claude-opus-5-5', 'Claude Opus 5.5', 'anthropic'], ['claude-haiku-5-5', 'Claude Haiku 5.5', 'anthropic'], ['claude-fable-5-1', 'Claude Fable 5.1', 'anthropic'], ['deepseek-v4-pro', 'DeepSeek V4 Pro', 'deepseek']]) {
+      state.script = [say('ok')]; state.asked = []; state.deepAsked = []; state.clients = [];
+      const r = await ask({ chat_id: null, text: 'hi', model });
+      const asked = provider === 'deepseek' ? state.deepAsked : state.asked;
+      assert.deepEqual([r.body.model, state.clients, asked.length, asked[0].model, state.asked.length + state.deepAsked.length], [label, [provider], 1, model, 1], model);
+    }
+  });
+  test('an order that names no model goes to the server\'s own: Claude with both keys, DeepSeek where only its key is set, or what .env names', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456';
+    for (const body of [{ chat_id: null, text: 'hi' }, { chat_id: null, text: 'hi', model: null }]) { state.script = [say('ok')]; assert.equal((await ask(body)).body.model, 'Claude Opus 5.5'); }
+    process.env.ASSISTANT_MODEL = 'deepseek-flash';
+    state.script = [say('ok')];
+    assert.equal((await ask({ chat_id: null, text: 'hi' })).body.model, 'DeepSeek Flash');
+    delete process.env.ASSISTANT_MODEL; process.env.ANTHROPIC_API_KEY = '';
+    state.script = [say('ok')]; state.deepAsked = [];
+    const r = await ask({ chat_id: null, text: 'hi' });
+    assert.deepEqual([r.status, r.body.model, state.deepAsked.at(-1).model], [200, 'DeepSeek V4 Pro', 'deepseek-v4-pro'], 'Claude is not available');
+  });
+  test('a model that cannot be asked is refused before anything happens: unknown, of a maker without a key, or no name at all', async () => {
+    const c = chatWith([]);
+    for (const model of ['deepseek-flash', 'deepseek-v4-pro', 'gpt-4', 'claude-opus-4-8', '', ' claude-opus-5-5', 'Claude Opus 5.5', '__proto__', 'constructor', 5, true, ['claude-opus-5-5'], { id: 'claude-opus-5-5' }]) {
+      const r = await ask({ chat_id: c.id, text: 'hi', model });
+      assert.deepEqual([r.status, r.body], [400, { error: 'That model cannot be asked on this server. Choose one of the list.', code: 'model' }], JSON.stringify(model));
+    }
+    assert.deepEqual([state.sql.length, state.asked.length, state.deepAsked.length, state.clients.length, c.busy_at, fs.readdirSync(DIR)], [0, 0, 0, 0, null, []], 'nothing was claimed, asked or written');
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456'; process.env.ANTHROPIC_API_KEY = '';
+    assert.equal((await ask({ chat_id: null, text: 'hi', model: 'claude-opus-5-5' })).body.code, 'model', 'Claude\'s key is gone: Claude cannot be named');
+    assert.equal((await ask({ chat_id: null, text: '', model: 'gpt-4' })).body.code, 'text', 'an empty order is said first');
+  });
+  test('DeepSeek\'s failures are said as DeepSeek\'s, Claude\'s as Anthropic\'s — and no key is in any of them', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456';
+    const H = new Headers();
+    for (const [thrown, code, sentence] of [
+      [() => new SDK.AuthenticationError(401, { error: { message: 'bad' } }, undefined, H), 'key', '{who} does not accept the API key of this server.'],
+      [() => new SDK.RateLimitError(429, { error: { message: 'slow' } }, undefined, H), 'rate', '{who} is limiting requests at the moment. Try again in a minute.'],
+      [() => new SDK.APIConnectionError({ message: 'Connection error.' }), 'unreachable', '{who} could not be reached.'],
+      [() => new SDK.BadRequestError(400, { type: 'error', error: { message: 'no: sk-deep-KEY-456 and sk-ant-test-KEY-123' } }, undefined, H), 'rejected', '{who} refused the request. no: [key] and [key]'],
+    ]) {
+      for (const [model, who] of [['deepseek-v4-pro', 'DeepSeek'], ['claude-opus-5-5', 'Anthropic']]) {
+        state.script = [thrown()];
+        const r = await ask({ chat_id: null, text: 'hi', model });
+        assert.deepEqual([r.status, r.body], [502, { error: sentence.replace('{who}', who), code }], `${code} ${model}`);
+      }
+    }
+    for (const model of ['deepseek-v4-pro', 'claude-opus-5-5']) {
+      state.script = [turn('refusal')];
+      assert.deepEqual((await ask({ chat_id: null, text: 'hi', model })).body, { error: 'The assistant declined this request.', code: 'declined' });
+    }
+  });
+});
+
+describe('Part 3: one conversation for both makers', () => {
+  const dsThought = { type: 'thinking', thinking: 'hm', signature: 'ds-sig' };
+  const RECORD = assistant.RECORD;
+  test('Claude answers, then DeepSeek, then Claude again — in ONE conversation: each is sent everything that was said and looked up before', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456';
+    // 1. Claude, with a lookup
+    state.script = [turn('tool_use', thinking, text('Let me look.'), use('toolu_1', 'list_workspaces')), turn('end_turn', thinking, text('One: Müller & Söhne.'))];
+    let r = await ask({ chat_id: null, text: 'Which workspaces are there?', model: 'claude-opus-5-5' });
+    assert.deepEqual([r.status, r.body.chat_id, r.body.model], [200, 100, 'Claude Opus 5.5']);
+    // 2. the admin switches to DeepSeek, in the same conversation
+    state.script = [turn('tool_use', dsThought, use('call_9', 'workspace_setup', { workspace_id: 7 })), turn('end_turn', dsThought, text('It has one pipeline.'))];
+    state.read = () => ({ ok: true, data: { pipelines: [{ id: 1, name: 'Sales' }] } });
+    r = await ask({ chat_id: 100, text: 'And its pipelines?', model: 'deepseek-v4-pro' });
+    assert.deepEqual([r.status, r.body.chat_id, r.body.model, r.body.reply], [200, 100, 'DeepSeek V4 Pro', 'It has one pipeline.']);
+    assert.deepEqual(state.deepAsked[0].messages, [
+      { role: 'user', content: 'Which workspaces are there?' },
+      { role: 'assistant', content: [text('Let me look.')] },
+      { role: 'user', content: `${RECORD}\n\nlist_workspaces {}\n[{"id":7,"name":"Müller & Söhne"}]` },
+      { role: 'assistant', content: [text('One: Müller & Söhne.')] },
+      { role: 'user', content: 'And its pipelines?' },
+    ], 'DeepSeek knows what Claude said and what Claude looked up — as words, without Claude\'s thinking and tool calls');
+    assert.doesNotMatch(JSON.stringify(state.deepAsked), /"sig"|toolu_1/);
+    assert.deepEqual(state.deepAsked[1].messages.slice(5), [{ role: 'assistant', content: [dsThought, use('call_9', 'workspace_setup', { workspace_id: 7 })] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_9', content: '{"pipelines":[{"id":1,"name":"Sales"}]}' }] }],
+      'inside its own order DeepSeek gets its own turn back whole');
+    // 3. and back to Claude
+    state.asked = []; state.script = [say('Three stages.')];
+    r = await ask({ chat_id: 100, text: 'How many stages?', model: 'claude-sonnet-5-5' });
+    assert.deepEqual([r.status, r.body.model], [200, 'Claude Sonnet 5.5']);
+    assert.deepEqual(state.asked[0].messages, [
+      { role: 'user', content: 'Which workspaces are there?' },
+      { role: 'assistant', content: [thinking, text('Let me look.'), use('toolu_1', 'list_workspaces')] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '[{"id":7,"name":"Müller & Söhne"}]' }] },
+      { role: 'assistant', content: [thinking, text('One: Müller & Söhne.')] },
+      { role: 'user', content: 'And its pipelines?' },
+      { role: 'user', content: `${RECORD}\n\nworkspace_setup {"workspace_id":7}\n{"pipelines":[{"id":1,"name":"Sales"}]}` },
+      { role: 'assistant', content: [text('It has one pipeline.')] },
+      { role: 'user', content: 'How many stages?' },
+    ], 'Claude gets its own turns as they were — thinking blocks included — and DeepSeek\'s as words');
+    assert.doesNotMatch(JSON.stringify(state.asked), /ds-sig|call_9/);
+    // the file: everything, exactly as it was said, each answer with its model — nothing was rewritten
+    assert.deepEqual(kept(100).map(m => [m.role, m.model]), [['user', undefined], ['assistant', 'claude-opus-5-5'], ['user', undefined], ['assistant', 'claude-opus-5-5'], ['user', undefined], ['assistant', 'deepseek-v4-pro'], ['user', undefined],
+      ['assistant', 'deepseek-v4-pro'], ['user', undefined], ['assistant', 'claude-sonnet-5-5']]);
+    assert.deepEqual([kept(100)[1].content, kept(100)[5].content], [[thinking, text('Let me look.'), use('toolu_1', 'list_workspaces')], [dsThought, use('call_9', 'workspace_setup', { workspace_id: 7 })]]);
+    assert.deepEqual(fs.readdirSync(DIR), ['chat-100.json'], 'one conversation, one file');
+    // read again: one entry an order, each with who answered
+    const seen = await admin.request('GET', '/api/admin/assistant/chats/100');
+    assert.deepEqual(seen.body.chat.entries.map(e => [e.role, e.text, e.model]), [['you', 'Which workspaces are there?', undefined], ['assistant', 'One: Müller & Söhne.', 'Claude Opus 5.5'], ['you', 'And its pipelines?', undefined],
+      ['assistant', 'It has one pipeline.', 'DeepSeek V4 Pro'], ['you', 'How many stages?', undefined], ['assistant', 'Three stages.', 'Claude Sonnet 5.5']]);
+  });
+  test('a proposal one model made is known to the other: what was proposed, and that it is shown to the admin', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456';
+    state.script = [turn('tool_use', use('call_1', 'propose_workflow', SPEC())), say('I proposed it.')];
+    let r = await ask({ chat_id: null, text: 'Welcome new leads', model: 'deepseek-v4-pro' });
+    assert.deepEqual([r.status, r.body.proposals.map(p => p.id)], [200, [500]]);
+    state.script = [say('It sends a welcome email.')];
+    r = await ask({ chat_id: 100, text: 'What does your proposal do?', model: 'claude-opus-5-5' });
+    assert.equal(r.status, 200);
+    const record = state.asked[0].messages[1];
+    assert.equal(record.role, 'user');
+    assert.ok(record.content.startsWith(`${RECORD}\n\npropose_workflow {"workspace_id":7,"name":" Welcome new leads "`), record.content.slice(0, 200));
+    assert.ok(record.content.endsWith('\nProposal 500 is shown to the admin with a Create button. Nothing is written into the workspace until they press it.'));
+    const seen = await admin.request('GET', '/api/admin/assistant/chats/100');
+    assert.deepEqual(seen.body.chat.entries.map(e => [e.role, e.model, e.proposals.map(p => p.id)]), [['you', undefined, []], ['assistant', 'DeepSeek V4 Pro', [500]], ['you', undefined, []], ['assistant', 'Claude Opus 5.5', []]], 'its card is still on the order that made it');
+  });
+  test('an order one maker\'s side failed on after its lookups, then the other maker: the lookups are not lost', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456';
+    state.script = [turn('tool_use', use('toolu_1', 'list_workspaces')), new SDK.APIConnectionError({ message: 'Connection error.' })];
+    let r = await ask({ chat_id: null, text: 'Which workspaces are there?', model: 'claude-opus-5-5' });
+    assert.deepEqual([r.status, r.body.code, r.body.error, r.body.chat_id], [502, 'unreachable', 'Anthropic could not be reached.', 100]);
+    state.script = [say('One: Müller & Söhne.')];
+    r = await ask({ chat_id: 100, text: 'Claude is away. Which workspaces are there?', model: 'deepseek-flash' });
+    assert.deepEqual([r.status, r.body.reply], [200, 'One: Müller & Söhne.']);
+    assert.deepEqual(state.deepAsked[0].messages, [{ role: 'user', content: [text('Which workspaces are there?'), text(`${RECORD}\n\nlist_workspaces {}\n[{"id":7,"name":"Müller & Söhne"}]`), text('Claude is away. Which workspaces are there?')] }],
+      'DeepSeek is sent one message: the first order, what was looked up for it, and the new order');
+    assert.deepEqual(kept(100).map(m => [m.role, m.model]), [['user', undefined], ['assistant', 'claude-opus-5-5'], ['user', undefined], ['user', undefined], ['assistant', 'deepseek-flash']]);
+  });
+  test('what is kept grows only at its end: an order never rewrites an entry that was there, whichever model it goes to', async () => {
+    process.env.DEEPSEEK_API_KEY = 'sk-deep-KEY-456';
+    let before = [];
+    for (const [model, script] of [['claude-opus-5-5', [turn('tool_use', thinking, use('toolu_1', 'list_workspaces')), say('a')]], ['deepseek-flash', [turn('tool_use', dsThought, use('call_1', 'list_workspaces')), say('b')]], ['claude-haiku-5-5', [say('c')]], ['deepseek-v4-pro', [say('d')]]]) {
+      state.script = script;
+      const r = await ask({ chat_id: before.length ? 100 : null, text: `order for ${model}`, model });
+      assert.equal(r.status, 200, model);
+      const now = kept(100);
+      assert.deepEqual(now.slice(0, before.length), before, `after ${model}: what was there is as it was`);
+      assert.ok(now.length > before.length);
+      before = now;
+    }
+    assert.equal(before.length, 12);
+  });
+});
+
 describe('the lines that make it so', () => {
   const code = read('routes/admin-assistant.js').replace(/\/\*[\s\S]*?\*\//, '');
   test('the statements of the route are these twenty and no others — none deletes, none writes a workspace\'s table, none sets `active`', () => {
@@ -805,12 +1111,13 @@ describe('the lines that make it so', () => {
     assert.doesNotMatch(askRoute, /journeyCreate\.(create|remove)|log\.record/, 'an order can check and propose — it cannot make');
     assert.match(askRoute, /journeyCreate\.check\(pool, workspace\.id, spec, \{ boxes, tz: await zoneOf\(workspace\.id\) \}\)/);
     assert.match(code, /const \{ boxes \}\s+= require\('\.\/journey'\);/);
-    assert.match(code, /if \(name === tools\.PROPOSE_TOOL\.name\) return await propose\(input\);\s+const out = await tools\.runRead\(pool, name, input\);/, 'whatever is not the proposal is the lookups\' — there is no third thing a tool call can reach');
+    // Part 2 (2026-11-25): between the two stands only the order's reading budget — it answers "enough" and reaches nothing
+    assert.match(code, /if \(name === tools\.PROPOSE_TOOL\.name\) return await propose\(input\);\s+if \(read >= MAX_READ\) return \{ content: 'This order has read as much as one order may\.[^']*', is_error: true \};\s+const out = await tools\.runRead\(pool, name, input\);/, 'whatever is not the proposal is the lookups\' — there is no third thing a tool call can reach');
   });
   test('the key stays in utils/assistant.js: the route never reads it, and logs one line only', () => {
     assert.doesNotMatch(code, /\bc\.key\b|config\(\)\.key|apiKey|process\.env/);
-    assert.equal((code.match(/console\.(error|log|warn)\(/g) || []).length, 1);
-    assert.match(code, /assistant\.ask\(assistant\.client\(\), \{ model: c\.model, system: prompt\.SYSTEM, tools: tools\.TOOLS,/);
+    assert.equal((code.match(/console\.(error|log|warn)\(/g) || []).length, 2, 'a tool that failed, and a conversation\'s file that could not be read or written');
+    assert.match(code, /assistant\.ask\(assistant\.client\(c\.provider\), \{ model: c\.model, system: prompt\.SYSTEM, tools: tools\.TOOLS, messages: sent, runTool \}\)/);
   });
   test('mounted with the console\'s other routers, and an order is limited: twenty in ten minutes', () => {
     const s = read('server.js');
@@ -831,6 +1138,8 @@ describe('the lines that make it so', () => {
     assert.deepEqual([LEFT_OUT.assistant_chats, LEFT_OUT.assistant_proposals], ['platform', 'platform']);
     const env = read('.env.example');
     assert.match(env, /^# ANTHROPIC_API_KEY=$/m); assert.match(env, /^# ASSISTANT_MODEL=$/m);
+    assert.match(env, /^# DEEPSEEK_API_KEY=$/m, 'Part 3: the second maker\'s key has its line too');
+    assert.doesNotMatch(env, /^[A-Z_]*API_KEY=\S/m, 'and no key stands in the example');
     assert.doesNotMatch(env, /sk-ant-/);
   });
 });

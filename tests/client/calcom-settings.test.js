@@ -61,7 +61,7 @@ describe('the script', () => {
     assert.deepEqual([...cal.matchAll(/api\.(get|post|patch|del)\('([^']+)'/g)].map(m => [m[1], m[2]]),
       [['get', '/api/integrations/calcom'], ['post', '/api/integrations/calcom/connect'], ['patch', '/api/integrations/calcom'], ['post', '/api/integrations/calcom/refresh'], ['post', '/api/integrations/calcom/register-webhook'], ['get', '/api/integrations/calcom/logs'], ['del', '/api/integrations/calcom']]);
     assert.doesNotMatch(cal, /fetch\(|innerHTML = [^`]*\$\{(?!esc\()/, 'no raw fetch; nothing unescaped into innerHTML');
-    for (const f of ['loadCalcomSettings', 'renderCalcom', 'calTypeLabel', 'showCalMsg', 'connectCalcom', 'saveCalcomEventType', 'refreshCalcomEventTypes', 'registerCalcomWebhook', 'loadCalcomLogs', 'disconnectCalcom']) assert.match(js, new RegExp(`^(async )?function ${f}\\(`, 'm'), f);
+    for (const f of ['loadCalcomSettings', 'renderCalcom', 'calcomTypeLabel', 'showCalMsg', 'connectCalcom', 'saveCalcomEventType', 'refreshCalcomEventTypes', 'registerCalcomWebhook', 'loadCalcomLogs', 'disconnectCalcom']) assert.match(js, new RegExp(`^(async )?function ${f}\\(`, 'm'), f);
   });
   test('renderCalcom: the sections follow connected and can_manage; members get the event type as text; the key never reaches the page', () => {
     const r = sliceFn(js, 'renderCalcom', 'integrations.js');
@@ -73,10 +73,10 @@ describe('the script', () => {
     assert.match(r, /if \(!connected\) return;\s*loadCalcomLogs\(\);/);
     assert.match(r, /status\.className = 'badge' \+ \(connected \? ' badge-success' : ''\)/);
     assert.match(r, /currentLang === 'de' \? 'de-DE' : 'en-GB'/, 'dates follow the language');
-    assert.match(r, /if \(manage\) \{[\s\S]*sel\.classList\.remove\('hidden'\); ro\.classList\.add\('hidden'\);[\s\S]*\} else \{[\s\S]*ro\.value = c\.event_type \? calTypeLabel\(c\.event_type\) : t\('cal_no_event_types'\);/);
+    assert.match(r, /if \(manage\) \{[\s\S]*sel\.classList\.remove\('hidden'\); ro\.classList\.add\('hidden'\);[\s\S]*\} else \{[\s\S]*ro\.value = c\.event_type \? calcomTypeLabel\(c\.event_type\) : t\('cal_no_event_types'\);/);
     assert.match(r, /only\.checked = !!c\.existing_contacts_only; only\.disabled = !manage;/, 'the unknown-guest switch follows the server and is read-only for members');
     assert.doesNotMatch(r, /api_key|sealed|receive_token|webhook_secret/);
-    assert.match(sliceFn(js, 'calTypeLabel', 'integrations.js'), /tf\('cal_minutes', \{ n: x\.lengthInMinutes \}\)/);
+    assert.match(sliceFn(js, 'calcomTypeLabel', 'integrations.js'), /tf\('cal_minutes', \{ n: x\.lengthInMinutes \}\)/);
   });
   test('connect sends the key once and empties the field whatever the answer; disconnect asks first; the select saves on change', () => {
     const c = sliceFn(js, 'connectCalcom', 'integrations.js');
@@ -215,14 +215,17 @@ describe('a booked meeting: reschedule, cancel, delete', () => {
   const dialog = dv.slice(dv.indexOf('async function openCalcomBooking('), dv.indexOf('async function openDealForm('));
   test('a live meeting is an entry from Cal.com with a booking id that is not cancelled; its two icon buttons; the cancel confirmation with a reason; the delete guard with its two ways out', () => {
     assert.match(block, /const dvIsLiveMeeting = a => !!\(a && a\.source === 'calcom' && a\.calcom_uid && !a\.cancelled_at\);/);
-    assert.match(block, /function dvMeetingButtons\(a\) \{\s*if \(!dvIsLiveMeeting\(a\)\) return '';/);
+    // CALENDLY_CHANGES Part 5: the buttons, the cancel window and the delete warning also serve a Calendly meeting (dvIsLiveBooking)
+    assert.match(block, /const dvIsLiveBooking = a => dvIsLiveMeeting\(a\) \|\| dvIsLiveCalendly\(a\);/);
+    assert.match(block, /function dvMeetingButtons\(a\) \{\s*if \(!dvIsLiveBooking\(a\)\) return '';/);
     assert.match(block, /data-act="act-resched" data-id="\$\{a\.id\}"[^`]*\$\{icon\('refresh'\)\}[\s\S]*data-act="act-meeting-cancel" data-id="\$\{a\.id\}"[^`]*\$\{icon\('x'\)\}/, 'move and cancel, as icon buttons');
-    assert.match(block, /async function cancelCalcomMeeting\(activity, contactName, onDone\) \{\s*if \(!dvIsLiveMeeting\(activity\)\) return;\s*const m = ui\.modal\(\{ title: t\('cal_cancel_q'\), size: 'sm'/, 'cancel asks first');
+    assert.match(block, /async function cancelCalcomMeeting\(activity, contactName, onDone\) \{\s*if \(!dvIsLiveBooking\(activity\)\) return;\s*const cly = dvIsLiveCalendly\(activity\);[^\n]*\n\s*const m = ui\.modal\(\{ title: t\('cal_cancel_q'\), size: 'sm'/, 'cancel asks first');
     assert.match(block, /<textarea class="textarea" id="cal-cancel-reason" rows="2"><\/textarea>/); assert.match(block, /<button class="btn btn-danger" id="cal-cancel-go">\$\{esc\(t\('cal_cancel_btn'\)\)\}<\/button>/);
-    assert.match(block, /api\.post\('\/api\/integrations\/calcom\/cancel', \{ activity_id: activity\.id, reason \}\)/);
+    assert.match(block, /api\.post\(`\/api\/integrations\/\$\{cly \? 'calendly' : 'calcom'\}\/cancel`, \{ activity_id: activity\.id, reason \}\)/, 'each service\'s own route');
+    assert.match(block, /ui\.toast\(cly \? clyErrorText\(res\) : \(res\?\.error \|\| t\('cal_err_generic'\)\)\)/, 'Cal.com\'s refusal is said as before');
     assert.match(block, /m\.close\(\);\s*ui\.toast\(t\('cal_cancel_done'\)\);\s*if \(onDone\) await onDone\(res\);/);
-    assert.match(block, /async function dvDeleteActivityGuarded\(activity, contactName, \{ plain, deleteOnly, afterCancel \}\) \{\s*if \(!dvIsLiveMeeting\(activity\)\) return plain\(\);/, 'anything that is not a live meeting deletes as before');
-    assert.match(block, /title: t\('cal_del_q'\), size: 'sm', body: `<p class="sub">\$\{esc\(t\('cal_del_msg'\)\)\}<\/p>`/);
+    assert.match(block, /async function dvDeleteActivityGuarded\(activity, contactName, \{ plain, deleteOnly, afterCancel \}\) \{\s*if \(!dvIsLiveBooking\(activity\)\) return plain\(\);/, 'anything that is not a live meeting deletes as before');
+    assert.match(block, /title: t\('cal_del_q'\), size: 'sm', body: `<p class="sub">\$\{esc\(t\(dvIsLiveCalendly\(activity\) \? 'cly_del_msg' : 'cal_del_msg'\)\)\}<\/p>`/);
     assert.match(block, /<button class="btn btn-secondary" data-del-only>\$\{esc\(t\('cal_del_only'\)\)\}<\/button><button class="btn btn-danger" data-cancel-meeting>\$\{esc\(t\('cal_cancel_btn'\)\)\}<\/button>/, 'delete here only, or cancel the meeting');
     assert.match(block, /on\(m\.el, 'click', '\[data-del-only\]', async \(\) => \{ m\.close\(\); await deleteOnly\(\); \}\);\s*on\(m\.el, 'click', '\[data-cancel-meeting\]', \(\) => \{ m\.close\(\); cancelCalcomMeeting\(activity, contactName, afterCancel\); \}\);/);
   });
@@ -249,10 +252,10 @@ describe('a booked meeting: reschedule, cancel, delete', () => {
     assert.match(dv, /'act-del': async el => \{ const aid = \+el\.dataset\.id, a = acts\(\)\.find\(x => x\.id === aid\);[\s\S]*await dvDeleteActivityGuarded\(a, S\.c\.name, \{ plain: async \(\) => \{ const ok = await ui\.confirm\(\{ title: t\('dv_delete_entry_q'\), message: t\('dv_delete_entry_msg'\)/, 'the contact view\'s delete, guarded');
     assert.match(dv, /'act-resched': el => \{ const a = acts\(\)\.find\(x => x\.id === \+el\.dataset\.id\); if \(!a\) return; openCalcomBooking\(\{ reschedule: a, contact: S\.c, dealId: a\.deal_id \|\| null,/);
     assert.match(dv, /'act-meeting-cancel': el => \{ const a = acts\(\)\.find\(x => x\.id === \+el\.dataset\.id\); if \(!a\) return; cancelCalcomMeeting\(a, S\.c\.name,/);
-    assert.match(objects, /if \(dvIsLiveMeeting\(a\)\) \{\s*items\.push\(\{ label: t\('cal_resched_btn'\), icon: 'refresh', onSelect: \(\) => openCalcomBooking\(\{ reschedule: a,[\s\S]*items\.push\(\{ label: t\('cal_cancel_btn'\), icon: 'x', danger: true, onSelect: \(\) => cancelCalcomMeeting\(a, a\.contact_name, \(\) => loadActivities\(\)\) \}\);\s*items\.push\(\{ sep: true \}\);\s*\}\s*items\.push\(\{ label: t\('delete_activity'\)/, 'the Activities page kebab');
+    assert.match(objects, /if \(dvIsLiveBooking\(a\)\) \{[^\n]*\n\s*items\.push\(\{ label: dvMoveLabel\(a\), icon: 'refresh', onSelect: \(\) => openCalcomBooking\(\{ reschedule: a,[\s\S]*items\.push\(\{ label: t\('cal_cancel_btn'\), icon: 'x', danger: true, onSelect: \(\) => cancelCalcomMeeting\(a, a\.contact_name, \(\) => loadActivities\(\)\) \}\);\s*items\.push\(\{ sep: true \}\);\s*\}\s*items\.push\(\{ label: t\('delete_activity'\)/, 'the Activities page kebab');
     assert.match(objects, /async function deleteActivity\(id\) \{\s*const a = activities\.find\(x => x\.id === id\);[\s\S]*await dvDeleteActivityGuarded\(a, a\?\.contact_name, \{\s*plain: async \(\) => \{ const ok = await ui\.confirm\(\{ title: t\('delete_activity_q'\)/, 'the Activities page delete, guarded');
     assert.match(cal, /\$\{e\.calcom_uid \? `<span class="badge badge-outline">\$\{esc\(t\('src_calcom'\)\)\}<\/span>` : ''\}\s*\$\{e\.cancelled_at \? `<span class="badge badge-danger">\$\{esc\(t\('act_cancelled'\)\)\}<\/span>` : ''\}/, 'the calendar detail names the source and a cancellation');
-    assert.match(cal, /footer: `\$\{dvJoinButton\(e, 'btn btn-primary'\)\}\$\{dvIsLiveMeeting\(e\) \? `<button class="btn btn-secondary" data-cal-resched>\$\{icon\('refresh'\)\}\$\{esc\(t\('cal_resched_btn'\)\)\}<\/button><button class="btn btn-danger-ghost" data-cal-cancel>\$\{icon\('x'\)\}\$\{esc\(t\('cal_cancel_btn'\)\)\}<\/button>` : ''\}<button class="btn btn-secondary" data-close>/);
+    assert.match(cal, /footer: `\$\{dvJoinButton\(e, 'btn btn-primary'\)\}\$\{dvIsLiveBooking\(e\) \? `<button class="btn btn-secondary" data-cal-resched>\$\{icon\('refresh'\)\}\$\{esc\(dvMoveLabel\(e\)\)\}<\/button><button class="btn btn-danger-ghost" data-cal-cancel>\$\{icon\('x'\)\}\$\{esc\(t\('cal_cancel_btn'\)\)\}<\/button>` : ''\}<button class="btn btn-secondary" data-close>/);
     assert.match(cal, /on\(calDetailModal\.el, 'click', '\[data-cal-resched\]', \(\) => \{ const m = calDetailModal; calDetailModal = null; m\.close\(\); openCalcomBooking\(\{ reschedule: entry, contact: who, dealId: e\.deal_id \|\| null, onBooked: \(\) => renderCalendar\(\) \}\); \}\);/);
     assert.match(cal, /on\(calDetailModal\.el, 'click', '\[data-cal-cancel\]', \(\) => \{ const m = calDetailModal; calDetailModal = null; m\.close\(\); cancelCalcomMeeting\(entry, who\.name, \(\) => renderCalendar\(\)\); \}\);/);
     for (const k of ['cal_resched_btn', 'cal_resched_title', 'cal_resched_current', 'cal_resched_submit', 'cal_resched_busy', 'cal_resched_reason', 'cal_resched_reason_ph', 'cal_resched_done', 'cal_cancel_btn', 'cal_cancel_q', 'cal_cancel_msg', 'cal_cancel_reason', 'cal_cancel_busy', 'cal_cancel_done', 'cal_del_q', 'cal_del_msg', 'cal_del_only', 'cal_log_CANCELLED_FROM_CRM', 'cal_log_RESCHEDULED_FROM_CRM']) { assert.ok(dict.en[k], 'en.' + k); assert.ok(dict.de[k], 'de.' + k); }
@@ -288,7 +291,7 @@ describe('the meeting link, one click away (Part 12)', () => {
     assert.equal((dv.match(/<div class="tl-text dd-pre" data-note="\$\{a\.id\}" title="\$\{esc\(t\('click_to_edit'\)\)\}">\$\{dvActPreviewHtml\(a\.content\)\}<\/div>\$\{dvNoteMoreHtml\(a\)\}\$\{dvJoinRow\(a\)\}`/g) || []).length, 2, 'the deal timeline and the contact timeline (a long note is a preview with its button first: NOTETAKER_AI Part 9)');
     assert.match(objects, /<div class="tl-text ac-text">\$\{dvActPreviewHtml\(a\.content\)\}<\/div>\$\{dvNoteMoreHtml\(a, 'openActivityNote'\)\}\$\{dvJoinRow\(a\)\}/, 'the Activities page');
     assert.match(cal, /<div class="cal-note">\$\{dvActHtml\(e\.content\) \|\| `<span class="muted">\$\{esc\(t\('cal_no_details'\)\)\}<\/span>`\}<\/div>/, 'the calendar detail\'s note, with its links');
-    assert.match(cal, /footer: `\$\{dvJoinButton\(e, 'btn btn-primary'\)\}\$\{dvIsLiveMeeting\(e\) \?/, 'the calendar detail: the way in comes first');
+    assert.match(cal, /footer: `\$\{dvJoinButton\(e, 'btn btn-primary'\)\}\$\{dvIsLiveBooking\(e\) \?/, 'the calendar detail: the way in comes first');
     assert.equal((dv.match(/'\[data-note\]', \(e, el\) => \{ if \(e\.target\.closest\('a'\)\) return; if \(!String\(window\.getSelection\(\) \|\| ''\)\)/g) || []).length, 2, 'a click on a link is a click on a link, in both views');
     assert.equal((dv.match(/'\[data-note\]', \(e, el\) => \{ if \(!e\.target\.closest\('a'\)\) (noteEdit\(el\)|startNoteEdit\(\+el\.dataset\.note\)); \}/g) || []).length, 2, 'and so is a double click');
     assert.match(read('public/style.css'), /^\.dv-join-row \{ margin-top: 8px; \}/m);
