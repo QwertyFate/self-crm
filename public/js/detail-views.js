@@ -44,6 +44,8 @@
                   dvCloseSidePanel, dvPanelClosed, dvBeforeUnload   (unsaved note text)
      deals        openDealForm, openDealDetail, openDealModal,
                   openDealModalForContact
+                  the deal window's Contact box: dvContactFolded, dvContactFoldKeep,
+                  dvContactValueHtml, dvContactAllHtml, dvContactEdit, dvContactSave
      contacts     openContactDetail, openDetail
      tasks        openTaskForm, openTaskDrawer, openTaskModal,
                   openTaskModalForContact, addTaskFromDeal,
@@ -281,18 +283,56 @@ async function dvContacts(type) { const r = await api.get(`/api/contacts?contact
 function dvRefreshDeals() { if (typeof renderDeals === 'function' && document.getElementById('page-deals')?.classList.contains('active')) renderDeals(); }
 function dvRefreshTasks() { if (typeof renderTasksCurrent === 'function' && document.getElementById('page-tasks')?.classList.contains('active')) renderTasksCurrent(); }
 function dvRefreshContacts() { if (typeof filterContacts === 'function' && document.getElementById('page-contacts')?.classList.contains('active')) filterContacts(); }
+/* ---------- drawing a part of a window again without replacing what did not change ----------
+   dvMorph(host, html) leaves `host` holding what `host.innerHTML = html` would — with two differences:
+   - a node that is the same before and after STAYS the node it is: a click that is under way on it lands, and
+     the focus stays where it is;
+   - a box a value is being typed into (dvInlineEdit's, until it is closed) is left alone with everything in
+     it, whatever the html says should stand there. Taking it out would end the typing — and Chrome sends
+     "blur" to an element that is taken out, which saved what had been typed so far.
+   A node is "the same" when what a click on it MEANS is the same: its tag, id, href and every data-* attribute.
+   Its other attributes and its content are brought up to date in place. A node whose meaning changed is
+   replaced: a click begun on the old one must not land on the new one. */
+function dvMorphSame(a, b) {
+  if (a.nodeType !== b.nodeType) return false;
+  if (a.nodeType !== 1) return true;
+  if (a.tagName !== b.tagName || a.id !== b.id || a.getAttribute('href') !== b.getAttribute('href')) return false;
+  const data = el => [...el.attributes].filter(x => x.name.startsWith('data-')).map(x => x.name + '=' + x.value).sort().join('\n');
+  return data(a) === data(b);
+}
+function dvMorphKids(live, fresh) {
+  let a = live.firstChild, b = fresh.firstChild;
+  while (a || b) {
+    const an = a && a.nextSibling, bn = b && b.nextSibling;
+    if (a && a.nodeType === 1 && a.classList.contains('dd-ie-edit') && !a.hasAttribute('data-done')) { /* a value is being typed here: it stays */ }
+    else if (!b) live.removeChild(a);
+    else if (!a) live.appendChild(b);
+    else if (!dvMorphSame(a, b)) live.replaceChild(b, a);
+    else if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; }
+    else if (a.outerHTML !== b.outerHTML) {
+      for (const x of [...a.attributes]) if (!b.hasAttribute(x.name)) a.removeAttribute(x.name);
+      for (const x of [...b.attributes]) if (a.getAttribute(x.name) !== x.value) a.setAttribute(x.name, x.value);
+      dvMorphKids(a, b);
+    }
+    a = an; b = bn;
+  }
+}
+function dvMorph(host, html) { const fresh = document.createElement('template'); fresh.innerHTML = html; dvMorphKids(host, fresh.content); }
+
 // Inline edit of a value (reference deal-detail startEdit): swaps the button for an input, Enter saves, Esc cancels, blur saves.
 function dvInlineEdit(btn, { value, type = 'text', size = '', label = '', parse = v => ({ v: v.trim() }), onSave }) {
   const wrap = document.createElement('span'); wrap.className = 'dd-ie-edit' + (size ? ' dd-w-' + size : '');
   const input = document.createElement('input'); input.className = 'input'; input.type = type; input.value = value == null ? '' : value; input.setAttribute('aria-label', label); input.autocomplete = 'off';
+  input.setAttribute('data-esc', '');   // Esc cancels this box; without the mark the window around it took the key and closed (core.js uiOverlay)
   if (type === 'number') { input.min = '0'; input.step = 'any'; input.inputMode = 'decimal'; }
   const err = document.createElement('span'); err.className = 'error-text'; err.setAttribute('role', 'alert');
   wrap.appendChild(input); wrap.appendChild(err); btn.replaceWith(wrap); input.focus(); if (type !== 'date') input.select();
   let done = false;
+  const end = () => { done = true; wrap.setAttribute('data-done', ''); };   // closed: from here on a redraw may take the box away (dvMorph leaves an open one alone)
   const finish = (save, viaBlur) => {
     if (done) return;
-    if (save) { const r = parse(input.value); if (r.error) { if (viaBlur) { done = true; return onSave(null); } err.textContent = r.error; input.setAttribute('aria-invalid', 'true'); input.focus(); return; } done = true; return onSave(r.v); }
-    done = true; onSave(null);
+    if (save) { const r = parse(input.value); if (r.error) { if (viaBlur) { end(); return onSave(null, r.error); } err.textContent = r.error; input.setAttribute('aria-invalid', 'true'); input.focus(); return; } end(); return onSave(r.v); }
+    end(); onSave(null);
   };
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); } });
   input.addEventListener('blur', () => setTimeout(() => finish(true, true), 0));
@@ -731,17 +771,83 @@ async function openDealForm(opts = {}) {
    ══════════════════════════════════════════════════════════════════════════ */
 let dvDeal = null;   // the open deal detail instance (one at a time)
 
+/* ---------- the deal window's Contact box (DEAL_CONTACT_CHANGES) ----------
+   Every detail of the deal's contact — name, company, email, phone, assignee and every contact field — stands
+   in the box and is filled in right there; the arrow in the box's head folds it to the short preview (the
+   person, then email / phone / assignee as lines) and back. What is typed is saved on the CONTACT (PUT
+   /api/contacts/:id with the whole record, as the contact's own window sends it), so it changes in the
+   Contacts list and on every other deal of that contact too. The fold is remembered in this browser
+   (localStorage.dealContactFolded = '1'); where nothing is remembered the box is open.
+
+   One value at a time is drawn again, never the whole box: the next value may already be open and typed in
+   while the one before it is still on its way to the server. */
+function dvContactFolded() { try { return localStorage.getItem('dealContactFolded') === '1'; } catch (e) { return false; } }
+function dvContactFoldKeep(folded) { try { if (folded) localStorage.setItem('dealContactFolded', '1'); else localStorage.removeItem('dealContactFolded'); } catch (e) { /* not remembered: the box opens unfolded */ } }
+
+// What stands beside one label of the list: the value as a button to click (ie = the deal window's own way to
+// draw one), for email and phone a link to write / call after it.
+// key: name | company | email | phone | owner | cf:<field key>.
+function dvContactValueHtml(c, key, ie) {
+  const text = v => v != null && v !== '' ? esc(String(v)) : dvNotSet();
+  if (key === 'owner') return `<button class="dd-ie dd-ie-menu" data-act="contact-owner" aria-haspopup="menu" aria-label="${esc(tf('dv_edit_aria', { what: t('lbl_assignee') }))}"><span class="dd-ie-v">${c.assigned_to_name ? esc(c.assigned_to_name) : `<span class="muted">${esc(t('unassigned'))}</span>`}</span>${icon('chevron-down', 'ic-sm')}</button>`;
+  if (key.startsWith('cf:')) { const f = fields.find(x => x.field_key === key.slice(3)); return f ? ie(esc('ct:' + key), text(c.custom_data?.[f.field_key]), f.name, f.type === 'dropdown') : ''; }
+  const label = ({ name: t('lbl_name'), company: t('lbl_company'), email: t('lbl_email'), phone: t('lbl_phone') })[key];
+  if (!label) return '';
+  const tel = key === 'phone' && dvDigits(c.phone).length >= 6 ? 'tel:' + dvDigits(c.phone) : '';
+  const ext = key === 'email' && c.email ? `<a class="ct-ext" href="mailto:${esc(c.email)}" aria-label="${esc(tf('dv_email_x_aria', { name: c.name }))}" title="${esc(t('dv_send_email'))}">${icon('mail')}</a>`
+    : tel ? `<a class="ct-ext" href="${esc(tel)}" aria-label="${esc(tf('dv_call_x_aria', { name: c.name }))}" title="${esc(t('act_call'))}">${icon('phone')}</a>` : '';
+  return ie('ct:' + key, text(c[key]), label) + ext;
+}
+// The unfolded box: the list, one line per detail, empty ones as "Not set" so that what is missing shows.
+function dvContactAllHtml(c, ie) {
+  const row = (label, key) => `<dt>${esc(label)}</dt><dd data-ct-row="${esc(key)}">${dvContactValueHtml(c, key, ie)}</dd>`;
+  return `<dl class="kv" style="margin:0">${row(t('lbl_name'), 'name')}${row(t('lbl_company'), 'company')}${row(t('lbl_email'), 'email')}${row(t('lbl_phone'), 'phone')}${row(t('lbl_assignee'), 'owner')}${fields.map(f => row(f.name, 'cf:' + f.field_key)).join('')}</dl>
+      <div class="help dd-ct-help">${esc(t('dv_click_value_hint'))}</div>`;
+}
+// A click on one value of the list. key: name | company | email | phone | cf:<field key>. A dropdown field opens
+// a menu, everything else a box to type in (Enter saves, Esc cancels, a click elsewhere saves). save(patch, msg)
+// is called for a value that changed; done() when there is nothing to save (the line is drawn as it was).
+function dvContactEdit(btn, key, c, save, done) {
+  const isCf = key.startsWith('cf:'), fk = isCf ? key.slice(3) : null, f = isCf ? fields.find(x => x.field_key === fk) : null;
+  const lbl = isCf ? (f && f.name) : ({ name: t('lbl_name'), company: t('lbl_company'), email: t('lbl_email'), phone: t('lbl_phone') })[key];
+  if (isCf ? !f : !lbl) return;   // not a value of the list (a field that was deleted meanwhile)
+  const cur = isCf ? (c.custom_data?.[fk] ?? '') : (c[key] ?? '');
+  const out = (v, err) => {
+    if (v === null) { if (err && key === 'email') ui.toast(t('dv_err_email_not_saved')); return done(); }   // left with an address that is none: said, not dropped silently
+    if (v === String(cur)) return done();
+    save(isCf ? { custom_data: { ...(c.custom_data || {}), [fk]: v } } : { [key]: v }, tf('dv_x_updated', { x: lbl }));
+  };
+  if (f && f.type === 'dropdown') return ui.select(btn, [{ value: '', label: t('not_set') }, ...(Array.isArray(f.options) ? f.options : []).map(o => ({ value: o, label: o }))], cur, out);
+  const type = key === 'email' ? 'email' : key === 'phone' ? 'tel' : ({ email: 'email', phone: 'tel', number: 'number', date: 'date', url: 'url' })[f && f.type] || 'text';
+  const parse = v => { v = v.trim(); return key === 'name' && !v ? { error: t('dv_err_name') } : key === 'email' && v && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v) ? { error: t('dv_err_email') } : { v }; };
+  dvInlineEdit(btn, { value: cur, type, label: lbl, parse, onSave: out });
+}
+// Saves a change of the deal's contact ON THE CONTACT. The new value stands in `c` at once; a refusal puts the
+// old one back and says why. Saved, it is carried to what else on the page shows that contact: the Contacts
+// list's row, and the name / company the deals carry (the cards on the board). Resolves true when saved.
+async function dvContactSave(c, patch) {
+  // the assignee's name stands beside the id at once — the line is drawn before the answer — and is never sent
+  const now = 'assigned_to' in patch ? { ...patch, assigned_to_name: (members.find(x => x.id === patch.assigned_to) || {}).name || null } : patch;
+  const prev = {}; Object.keys(now).forEach(k => { prev[k] = c[k]; });
+  Object.assign(c, now);
+  const res = await api.put(`/api/contacts/${c.id}`, { name: c.name, company: c.company, email: c.email, phone: c.phone, assigned_to: c.assigned_to, custom_data: c.custom_data || {}, contact_type: c.contact_type });
+  if (!res || res.error) { Object.assign(c, prev); ui.toast(t(res && res.code === 'email_taken' ? 'cf_err_email_taken' : 'cf_err_save')); return false; }
+  const row = contacts.find(x => x.id === c.id); if (row && row !== c) Object.assign(row, now);
+  if ('name' in patch || 'company' in patch) deals.forEach(d => { if (d.contact_id === c.id) { d.contact_name = c.name; d.contact_company = c.company || null; } });
+  return true;
+}
+
 // opts.onClose: fired when the pop window closes by any path (button, scrim, Escape, close()) — the
 // Activities page uses it to reload its feed, since entries can be logged or deleted in here.
 async function openDealDetail(id, opts = {}) {
   // one deal window at a time: the open one saves its note first and may ask to stay (NOTE_EDITOR_CHANGES Part 2)
   if (dvDeal && !(await dvDeal.leave())) return;
   if (dvDeal) dvDeal.close();
-  await Promise.all([ensureMembers(), pipelines.length ? null : api.get('/api/pipelines').then(r => { pipelines = r; }), dealFields.length ? null : api.get('/api/deal-fields').then(r => { dealFields = r; })]);
+  await Promise.all([ensureMembers(), ensureFields(), pipelines.length ? null : api.get('/api/pipelines').then(r => { pipelines = r; }), dealFields.length ? null : api.get('/api/deal-fields').then(r => { dealFields = r; })]);
   const [d, allContacts, allSuppliers, allTasks, objs, calStatus] = await Promise.all([api.get(`/api/deals/${id}`), dvContacts('contact'), dvContacts('supplier'), dvAllTasks(), api.get('/api/objects'), dvCalcomStatus()]);
   if (!d || d.error) { ui.toast(t('dv_deal_gone')); return; }
   objects = Array.isArray(objs) ? objs : objects;
-  const S = { calcom: calStatus, d, contacts: allContacts, suppliers: allSuppliers, tasks: allTasks.filter(x => x.deal_id === d.id && !x.parent_id), acts: [], tab: 'activity', actsOnly: false, type: 'note', text: '', textErr: '', filter: null, editAct: null, editText: '', editSave: '', saver: null, editBusy: false, addTask: false, task: { title: '', due_on: false, due_date: '', due_time: '', priority: 'medium', assigned_to: currentUser?.id || '' }, taskErr: '', gone: false };
+  const S = { calcom: calStatus, d, contacts: allContacts, suppliers: allSuppliers, tasks: allTasks.filter(x => x.deal_id === d.id && !x.parent_id), acts: [], tab: 'activity', actsOnly: false, type: 'note', text: '', textErr: '', filter: null, editAct: null, editText: '', editSave: '', saver: null, editBusy: false, addTask: false, task: { title: '', due_on: false, due_date: '', due_time: '', priority: 'medium', assigned_to: currentUser?.id || '' }, taskErr: '', gone: false, ctOpen: !dvContactFolded() };
   const contactOf = () => S.contacts.find(c => c.id === S.d.contact_id) || null;
   const supplierOf = () => S.suppliers.find(c => c.id === S.d.supplier_id) || null;
   const pipe = () => pipelines.find(p => p.id === S.d.pipeline_id) || { name: '', stages: [] };
@@ -758,22 +864,28 @@ async function openDealDetail(id, opts = {}) {
   await loadActs();
 
   const payload = patch => ({ title: S.d.title, contact_id: S.d.contact_id, supplier_id: S.d.supplier_id, pipeline_id: S.d.pipeline_id, stage_id: S.d.stage_id, value: S.d.value, assigned_to: S.d.assigned_to, urgency: S.d.urgency, custom_data: S.d.custom_data || {}, ...patch });
+  // The deal's own values stand in the top, the head and the side — the main part shows none of them. Those three
+  // are drawn with dvMorph (see render): what did not change stays the node it is, so the next value can be
+  // clicked at once and a value that is being typed is never drawn away (DEAL_CONTACT_CHANGES Part 2).
+  const VALUES = 'top head side';
   async function commit(patch, msg, extra = {}) {
     const prev = {}; Object.keys(patch).forEach(k => prev[k] = S.d[k]);
+    const parts = 'contact_id' in patch ? undefined : VALUES;   // another contact changes the main part too: its hints, whom a note is logged on
     Object.assign(S.d, patch);
+    render(parts);   // at once: the value stands where it was typed while the request is under way
     const res = await api.put(`/api/deals/${S.d.id}`, payload(patch));
-    if (res?.error) { Object.assign(S.d, prev); ui.toast(res.error); render(); return false; }
+    if (res?.error) { Object.assign(S.d, prev); ui.toast(res.error); render(parts); return false; }
     const row = deals.find(x => x.id === S.d.id); if (row) { Object.assign(row, patch, extra); }
-    dvRefreshDeals(); render();
+    dvRefreshDeals(); render(parts);
     if (msg) ui.toast(msg, { action: { label: t('undo'), onClick: () => commit(prev, null) } });
     return true;
   }
   async function move(stageId) {
     const s = pipe().stages.find(x => x.id === stageId); if (!s || S.d.stage_id === stageId) return;
     const prev = { stage_id: S.d.stage_id, stage_name: S.d.stage_name, stage_color: S.d.stage_color };
-    Object.assign(S.d, { stage_id: s.id, stage_name: s.name, stage_color: s.color }); render();
+    Object.assign(S.d, { stage_id: s.id, stage_name: s.name, stage_color: s.color }); render(VALUES);
     const res = await api.patch(`/api/deals/${S.d.id}/stage`, { stage_id: s.id });
-    if (res?.error) { Object.assign(S.d, prev); ui.toast(res.error); render(); return; }
+    if (res?.error) { Object.assign(S.d, prev); ui.toast(res.error); render(VALUES); return; }
     const row = deals.find(x => x.id === S.d.id); if (row) Object.assign(row, { stage_id: s.id, stage_name: s.name, stage_color: s.color });
     dvRefreshDeals();
     ui.toast(tf('moved_to', { s: s.name }), { action: { label: t('undo'), onClick: () => move(prev.stage_id) } });
@@ -913,13 +1025,20 @@ async function openDealDetail(id, opts = {}) {
         ${custom}
       </dl></div></section>`;
   }
+  // The contact's box lists every detail and folds to the short lines (S.ctOpen, DEAL_CONTACT_CHANGES); the
+  // supplier's box is the short one, as it was.
+  const personHtml = c => `${avatar(c.name, 'lg')}<div class="grow" style="min-width:0"><a class="dd-pname truncate" style="display:block" href="#" data-act="open-contact" data-id="${c.id}">${esc(c.name)}</a><div class="muted truncate">${esc(c.company || '')}</div></div>`;
   function personCard({ title, c, kind, emptyTitle, emptyText, addLabel }) {
-    const head = `<div class="card-header"><h2 class="card-title">${esc(title)}</h2><button class="iconbtn" style="width:28px;height:28px" data-act="${kind}-menu" aria-label="${esc(c ? tf('dv_change_x', { x: dvLower(title) }) : tf('dv_add_x', { x: dvLower(title) }))}" aria-haspopup="menu">${icon('ellipsis')}</button></div>`;
+    const all = kind === 'contact' && !!c, open = all && S.ctOpen;
+    const menu = `<button class="iconbtn" style="width:28px;height:28px" data-act="${kind}-menu" aria-label="${esc(c ? tf('dv_change_x', { x: dvLower(title) }) : tf('dv_add_x', { x: dvLower(title) }))}" aria-haspopup="menu">${icon('ellipsis')}</button>`;
+    const fold = all ? `<button class="iconbtn" style="width:28px;height:28px" id="dd-ct-fold" data-act="contact-fold" aria-expanded="${open}" aria-controls="dd-ct-all" aria-label="${esc(t(open ? 'dv_ct_show_less' : 'dv_ct_show_all'))}" title="${esc(t(open ? 'dv_ct_show_less' : 'dv_ct_show_all'))}">${icon(open ? 'chevron-up' : 'chevron-down')}</button>` : '';
+    const head = `<div class="card-header"><h2 class="card-title">${esc(title)}</h2>${all ? `<span class="row" style="gap:2px">${fold}${menu}</span>` : menu}</div>`;
     if (!c) return `<section class="card" aria-label="${esc(title)}">${head}${dvEmpty(kind === 'contact' ? 'users' : 'truck', emptyTitle, emptyText, `<button class="btn btn-secondary btn-sm" data-act="${kind}-menu">${icon('plus')}${esc(addLabel)}</button>`)}</section>`;
-    return `<section class="card" aria-label="${esc(title)}">${head}<div class="card-body">
-      <div class="dd-person">${avatar(c.name, 'lg')}<div class="grow" style="min-width:0"><a class="dd-pname truncate" style="display:block" href="#" data-act="open-contact" data-id="${c.id}">${esc(c.name)}</a><div class="muted truncate">${esc(c.company || '')}</div></div></div>
-      <div class="dd-lines">${c.email ? `<div>${icon('mail')}<a href="mailto:${esc(c.email)}">${esc(c.email)}</a></div>` : ''}${c.phone ? `<div>${icon('phone')}<a href="tel:${esc(dvDigits(c.phone))}">${esc(c.phone)}</a></div>` : ''}
-        ${c.assigned_to_name ? `<div>${icon('users')}<span>${esc(c.assigned_to_name)}</span></div>` : ''}</div></div>
+    const lines = `<div class="dd-lines">${c.email ? `<div>${icon('mail')}<a href="mailto:${esc(c.email)}">${esc(c.email)}</a></div>` : ''}${c.phone ? `<div>${icon('phone')}<a href="tel:${esc(dvDigits(c.phone))}">${esc(c.phone)}</a></div>` : ''}
+        ${c.assigned_to_name ? `<div>${icon('users')}<span>${esc(c.assigned_to_name)}</span></div>` : ''}</div>`;
+    return `<section class="card${all ? ' dd-ct' : ''}"${all ? ` data-contact="${c.id}"` : ''} aria-label="${esc(title)}">${head}<div class="card-body">
+      <div class="dd-person"${all ? ' id="dd-ct-person"' : ''}>${personHtml(c)}</div>
+      ${all ? `<div id="dd-ct-all">${open ? dvContactAllHtml(c, ie) : lines}</div>` : lines}</div>
       <div class="card-footer"><button class="btn btn-secondary btn-sm" data-act="open-contact" data-id="${c.id}">${esc(kind === 'contact' ? t('open_contact') : tf('open_supplier', { name: dvLower(dvSupplierWord()) }))}${icon('chevron-right', 'ic-sm')}</button></div></section>`;
   }
   function listingCard() {
@@ -951,13 +1070,18 @@ async function openDealDetail(id, opts = {}) {
     fn();
     if (id) { const n = document.getElementById(id); if (n) { n.focus(); if (s && n.setSelectionRange) try { n.setSelectionRange(s[0], s[1]); } catch (e) { /* not a text field */ } } }
   }
+  // The top, the head and the side hold the values that are edited in place: they are drawn with dvMorph — a node
+  // that did not change stays the node it is (a click under way on the next value lands), and a box a value is
+  // being typed into is left alone (drawing it away would end the typing and, in Chrome, save what was typed so
+  // far). The Contact box is replaced as a whole only when the deal has another contact (its data-contact).
+  // The main part has the forms; it is written as before.
   function render(parts = 'top head main side') {
     if (S.gone) return;
     keep(() => {
-      if (parts.includes('top')) R('#dd-top').innerHTML = topHtml();
-      if (parts.includes('head')) R('#dd-head').innerHTML = headHtml();
+      if (parts.includes('top')) dvMorph(R('#dd-top'), topHtml());
+      if (parts.includes('head')) dvMorph(R('#dd-head'), headHtml());
       if (parts.includes('main')) R('#dd-main').innerHTML = mainHtml();
-      if (parts.includes('side')) R('#dd-side').innerHTML = sideHtml();
+      if (parts.includes('side')) dvMorph(R('#dd-side'), sideHtml());
     });
     const title = m.el.querySelector('.modal-title'); if (title) title.textContent = S.d.title;
     dvAutoGrow(R('#dd-act-edit'));   // a re-render rebuilds the editor, so re-fit it
@@ -968,23 +1092,68 @@ async function openDealDetail(id, opts = {}) {
     title: { label: t('lbl_deal_title'), size: 'title', get: () => S.d.title, parse: v => { v = v.trim(); return !v ? { error: t('dv_err_deal_title') } : v.length > 140 ? { error: t('dv_err_title_len') } : { v }; }, patch: v => ({ title: v }), msg: t('dv_title_updated') },
     value: { label: t('lbl_deal_value'), type: 'number', size: 'kpi', get: () => S.d.value == null ? '' : S.d.value, parse: v => { if (String(v).trim() === '') return { v: null }; const n = Number(v); return !isFinite(n) || n < 0 ? { error: t('dv_err_value_min') } : { v: Math.round(n * 100) / 100 }; }, patch: v => ({ value: v }), msg: t('dv_value_updated') },
   };
+  // A value of the Contact box (ct:…). Its line alone is drawn again — at once with what was typed, and once more
+  // if the server refuses it — never the whole side: the next value may already be open. A line that had the
+  // focus (Enter, Esc) keeps it, so the next value is a Tab away; after a choice from a menu it gets it.
+  function lineOf(el) {
+    const at = el.closest('dd'), key = at && at.dataset.ctRow;
+    return key ? (focus = false) => {
+      const dd = $$('#dd-ct-all [data-ct-row]', root).find(x => x.dataset.ctRow === key), c = contactOf();   // found anew each time: the box may have been drawn again meanwhile
+      if (!dd || !c) return;
+      const had = focus || dd.contains(document.activeElement);
+      dd.innerHTML = dvContactValueHtml(c, key, ie);
+      if (had) dd.querySelector('button')?.focus();
+    } : null;
+  }
+  // Saved on the CONTACT (dvContactSave). Besides the line: the person on top of the box and the board behind for a
+  // name or company, the main part for what its hints show (name, email, phone). `focus`: the line takes the focus
+  // when it is first drawn again (a choice from a menu leaves it nowhere) — not when a refusal arrives later: by
+  // then the person may be typing the next value.
+  async function commitContact(c, patch, msg, redraw, focus) {
+    const saving = dvContactSave(c, patch);   // the new value stands in `c` from here on
+    redraw(focus);
+    const ok = await saving;
+    if (S.gone) return;
+    if (!ok) { redraw(false); if (!S.ctOpen) render('side'); return; }   // folded, there is no line: the short lines are drawn again
+    if ('name' in patch || 'company' in patch) {
+      if (S.d.contact_id === c.id) Object.assign(S.d, { contact_name: c.name, contact_company: c.company || null });
+      const person = R('#dd-ct-person'); if (person && contactOf() === c) person.innerHTML = personHtml(c);
+      dvRefreshDeals();
+    }
+    dvRefreshContacts();
+    // a new name also stands in the box's write / call links (what a screen reader says of them): the side is drawn — in place, so nothing that is open or under a click is touched
+    if ('name' in patch || 'email' in patch || 'phone' in patch) render('name' in patch ? 'main side' : 'main');
+    if (msg) ui.toast(msg);
+  }
   function startEdit(btn) {
     const key = btn.dataset.ie;
+    if (key.startsWith('ct:')) {
+      const c = contactOf(), redraw = lineOf(btn); if (!c || !redraw) return;
+      const menu = btn.classList.contains('dd-ie-menu');
+      return dvContactEdit(btn, key.slice(3), c, (patch, msg) => commitContact(c, patch, msg, redraw, menu), () => redraw(menu));
+    }
+    // Where the focus goes when a value of the deal is done. A menu leaves it nowhere: it goes back to the value the
+    // menu was opened from (`chosen`). A box closed with the keyboard (Enter, Esc) had it: it goes back to that
+    // value, so the next one is a Tab away (`typed`); a box left by a click elsewhere leaves the focus where the
+    // person put it. The just-closed box is known by its data-done — another box that is open is not it.
+    const part = btn.closest('#dd-top, #dd-head, #dd-side') || root;
+    const chosen = () => { if (btn.isConnected) btn.focus(); };
+    const typed = fn => (v, err) => { const mine = !!document.activeElement?.closest?.('.dd-ie-edit[data-done]'); fn(v, err); if (mine) $$('[data-ie]', part).find(x => x.dataset.ie === key)?.focus(); };
     if (key === 'urgency') return ui.select(btn, DEAL_URGENCY.map(u => ({ value: u.value, label: urgencyLabel(u) })), parseInt(S.d.urgency, 10) || 0, async v => {
-      const prev = S.d.urgency; S.d.urgency = v; render();
-      const res = await api.patch(`/api/deals/${S.d.id}/urgency`, { urgency: v }); if (res?.error) { S.d.urgency = prev; render(); return ui.toast(res.error); }
+      const prev = S.d.urgency; S.d.urgency = v; render(VALUES); chosen();
+      const res = await api.patch(`/api/deals/${S.d.id}/urgency`, { urgency: v }); if (res?.error) { S.d.urgency = prev; render(VALUES); return ui.toast(res.error); }
       const row = deals.find(x => x.id === S.d.id); if (row) row.urgency = v; dvRefreshDeals(); ui.toast(t('dv_urgency_updated'));
     });
-    if (key === 'pipeline') return ui.select(btn, pipelines.map(p => ({ value: p.id, label: p.name })), S.d.pipeline_id, v => { if (v === S.d.pipeline_id) return; const p = pipelines.find(x => x.id === v), s0 = p?.stages?.[0]; commit({ pipeline_id: v, stage_id: s0?.id || null }, tf('dv_moved_pipeline', { p: p?.name, s: s0?.name || t('dv_none_stage') }), { stage_name: s0?.name || null, stage_color: s0?.color || null }); });
+    if (key === 'pipeline') return ui.select(btn, pipelines.map(p => ({ value: p.id, label: p.name })), S.d.pipeline_id, v => { if (v === S.d.pipeline_id) return chosen(); const p = pipelines.find(x => x.id === v), s0 = p?.stages?.[0]; commit({ pipeline_id: v, stage_id: s0?.id || null }, tf('dv_moved_pipeline', { p: p?.name, s: s0?.name || t('dv_none_stage') }), { stage_name: s0?.name || null, stage_color: s0?.color || null }); chosen(); });
     if (key.startsWith('cf:')) {
       const fk = key.slice(3), f = dealFields.find(x => x.field_key === fk), cur = S.d.custom_data?.[fk] ?? '';
-      const save = v => { if (v === null || v === cur) return render(); commit({ custom_data: { ...(S.d.custom_data || {}), [fk]: v } }, tf('dv_x_updated', { x: f?.name || t('dv_field') })); };
-      if (f?.type === 'dropdown') return ui.select(btn, [{ value: '', label: t('not_set') }, ...(f.options || []).map(o => ({ value: o, label: o }))], cur, save);
+      const save = v => { if (v === null || v === cur) return render(VALUES); commit({ custom_data: { ...(S.d.custom_data || {}), [fk]: v } }, tf('dv_x_updated', { x: f?.name || t('dv_field') })); };
+      if (f?.type === 'dropdown') return ui.select(btn, [{ value: '', label: t('not_set') }, ...(f.options || []).map(o => ({ value: o, label: o }))], cur, v => { save(v); chosen(); });
       const typeMap = { email: 'email', phone: 'tel', number: 'number', date: 'date', url: 'url' };
-      return dvInlineEdit(btn, { value: cur, type: typeMap[f?.type] || 'text', label: f?.name || t('dv_field'), onSave: save });
+      return dvInlineEdit(btn, { value: cur, type: typeMap[f?.type] || 'text', label: f?.name || t('dv_field'), onSave: typed(save) });
     }
     const f = FIELDS[key]; if (!f) return;
-    dvInlineEdit(btn, { value: f.get(), type: f.type || 'text', size: f.size, label: f.label, parse: f.parse, onSave: v => { if (v === null) return render(); const patch = f.patch(v); if (Object.keys(patch).every(k => patch[k] === S.d[k])) return render(); commit(patch, f.msg); } });
+    dvInlineEdit(btn, { value: f.get(), type: f.type || 'text', size: f.size, label: f.label, parse: f.parse, onSave: typed(v => { if (v === null) return render(VALUES); const patch = f.patch(v); if (Object.keys(patch).every(k => patch[k] === S.d[k])) return render(VALUES); commit(patch, f.msg); }) });
   }
 
   /* ----- actions ----- */
@@ -1088,8 +1257,9 @@ async function openDealDetail(id, opts = {}) {
   const A = {
     tab: el => setTab(el.dataset.tab), goto: el => setTab(el.dataset.tab), 'goto-task': () => { setTab('tasks'); S.addTask = true; render('main'); R('#dd-task-title')?.focus(); },
     stage: el => move(+el.dataset.stage),
-    'stage-menu': el => ui.select(el, pipe().stages.map(s => ({ value: s.id, label: s.name })), S.d.stage_id, move),
-    owner: el => ui.select(el, [{ value: null, label: t('unassigned') }, ...members.map(x => ({ value: x.id, label: x.name }))], S.d.assigned_to, v => { if (v === S.d.assigned_to) return; commit({ assigned_to: v }, t('dv_owner_updated'), { assigned_to_name: members.find(x => x.id === v)?.name || null }); }),
+    // a choice from a menu leaves the focus nowhere: it goes back to the value the menu was opened from
+    'stage-menu': el => ui.select(el, pipe().stages.map(s => ({ value: s.id, label: s.name })), S.d.stage_id, v => { move(v); if (el.isConnected) el.focus(); }),
+    owner: el => ui.select(el, [{ value: null, label: t('unassigned') }, ...members.map(x => ({ value: x.id, label: x.name }))], S.d.assigned_to, v => { if (v !== S.d.assigned_to) commit({ assigned_to: v }, t('dv_owner_updated'), { assigned_to_name: members.find(x => x.id === v)?.name || null }); if (el.isConnected) el.focus(); }),
     qa: el => quick(el.dataset.type), more: el => moreMenu(el),
     book: () => openCalcomBooking({ dealId: S.d.id, contact: contactOf(), onBooked: async () => { await loadActs(); render('head main'); } }),
     ctype: el => { S.type = el.dataset.type; S.textErr = ''; render('main'); R(`[data-act="ctype"][data-type="${S.type}"]`)?.focus(); },
@@ -1103,6 +1273,8 @@ async function openDealDetail(id, opts = {}) {
     'task-cancel': () => { S.addTask = false; S.taskErr = ''; render('main'); },
     'open-task': el => openTaskDrawer(+el.dataset.id, { onChange: async () => { S.tasks = (await dvAllTasks()).filter(t2 => t2.deal_id === S.d.id && !t2.parent_id); render('main'); } }),
     'contact-menu': el => linkMenu(el, 'contact'), 'supplier-menu': el => linkMenu(el, 'supplier'),
+    'contact-fold': () => { S.ctOpen = !S.ctOpen; dvContactFoldKeep(!S.ctOpen); render('side'); },
+    'contact-owner': el => { const c = contactOf(), redraw = lineOf(el); if (!c || !redraw) return; ui.select(el, [{ value: null, label: t('unassigned') }, ...members.map(x => ({ value: x.id, label: x.name }))], c.assigned_to ?? null, v => { if (v === (c.assigned_to ?? null)) return redraw(true); commitContact(c, { assigned_to: v }, t('dv_assignee_updated'), redraw, true); }); },
     'open-contact': async el => { if (!(await leave())) return; m.close(); openContactDetail(+el.dataset.id); },
     'open-object': async el => { if (!(await leave())) return; m.close(); if (typeof openObjectDetail === 'function') openObjectDetail(+el.dataset.id); },
     'object-add': el => { const available = objects.filter(o => !(S.d.objects || []).some(l => l.id === o.id)); ui.select(el, available.map(o => ({ value: o.id, label: o.name })), null, async v => { const res = await api.post(`/api/deals/${S.d.id}/objects`, { object_id: v }); if (res?.error) return ui.toast(res.error); S.d.objects = await api.get(`/api/deals/${S.d.id}/objects`); render('side'); ui.toast(tf('dv_x_linked', { x: dvObjectWord(1) })); }); },
@@ -1337,7 +1509,7 @@ async function openContactDetail(id, opts = {}) {
     if (f?.type === 'dropdown') return ui.select(btn, [{ value: '', label: t('not_set') }, ...(f.options || []).map(o => ({ value: o, label: o }))], cur, v => { if (v !== cur) commit({ custom_data: { ...(S.c.custom_data || {}), [fk]: v } }, tf('dv_x_updated', { x: lbl })); });
     const type = key === 'email' ? 'email' : key === 'phone' ? 'tel' : ({ email: 'email', phone: 'tel', number: 'number', date: 'date', url: 'url' })[f?.type] || 'text';
     const orig = dd.innerHTML;
-    dd.innerHTML = `<div class="ct-fedit"><input class="input input-sm" type="${type}" value="${esc(cur)}" aria-label="${esc(lbl)}" autocomplete="off"><div class="error-text" role="alert" hidden></div></div>`;
+    dd.innerHTML = `<div class="ct-fedit"><input class="input input-sm" type="${type}" value="${esc(cur)}" aria-label="${esc(lbl)}" autocomplete="off" data-esc><div class="error-text" role="alert" hidden></div></div>`;
     const inp = dd.querySelector('input'), err = dd.querySelector('.error-text'); let done = false; inp.focus(); inp.select();
     const finish = (save, strict) => {
       if (done) return; const v = inp.value.trim();

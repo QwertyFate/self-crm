@@ -374,10 +374,14 @@ describe('Escape inside a note editor in a pop window', () => {
     assert.equal(k.closed.n, 0); assert.equal(e.stopped, false);
   });
 
-  test('both note editors are marked, and nothing else is', () => {
+  // Since DEAL_CONTACT_CHANGES Part 1 the boxes a value is typed into are marked too: their own Esc ("Esc cancels",
+  // as the hint under the values says) never ran in a pop window — the window closed instead.
+  test('both note editors and the two boxes a value is typed into are marked, and nothing else is', () => {
     assert.match(dv, /<textarea class="textarea dv-grow" id="dd-act-edit" data-esc rows="3"/);
     assert.match(dv, /<textarea class="textarea dv-grow" id="ct-aedit" data-esc rows="3"/);
-    assert.equal((dv.match(/\bdata-esc\b/g) || []).length, 2);
+    assert.match(sliceFn(dv, 'dvInlineEdit', 'public/js/detail-views.js'), /input\.setAttribute\('data-esc', ''\);/);
+    assert.match(dv, /<div class="ct-fedit"><input class="input input-sm" type="\$\{type\}" value="\$\{esc\(cur\)\}" aria-label="\$\{esc\(lbl\)\}" autocomplete="off" data-esc>/);
+    assert.equal((dv.match(/\bdata-esc\b/g) || []).length, 4);
     assert.doesNotMatch(read('public/index.html'), /\bdata-esc\b/);
   });
 });

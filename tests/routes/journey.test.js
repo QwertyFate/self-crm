@@ -917,7 +917,7 @@ describe('a branch box', () => {
   });
   test('the lines that make it so', () => {
     const code = read('routes/journey.js');
-    assert.match(code, /const ACTIONS = \['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'wait', 'branch', 'router'\];/);
+    assert.match(code, /const ACTIONS = \['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'assign', 'wait', 'branch', 'router'\];/);
     assert.match(code, /if \(elseSide && !\['branch', 'router'\]\.includes\(node\.kind\)\) return refuse\(res, 'line'\);/);   // Part 23: a router's "otherwise" is that line too
     assert.match(code, /todo\.push\(byId\.get\(at\.next_id\), byId\.get\(at\.else_id\), \.\.\.\(at\.kind === 'router' \? routerBox\.lines\(at\.config\)\.map\(to => byId\.get\(to\)\) : \[\]\)\);/, 'the circle is looked for along both lines, and along every route of a router');
     assert.match(code, /if \(kind === 'branch'\) return branch\.foreignRefs\(db, wid, config\);/);
@@ -1136,7 +1136,7 @@ describe('a router box (Part 23)', () => {
   });
   test('the lines that make it so', () => {
     const code = read('routes/journey.js'), page = read('public/js/journey.js'), core = read('public/js/core.js');
-    assert.match(code, /^const ACTIONS = \['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'wait', 'branch', 'router'\];/m, 'the board draws it since Part 24: one of the kinds the page offers');
+    assert.match(code, /^const ACTIONS = \['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'assign', 'wait', 'branch', 'router'\];/m, 'the board draws it since Part 24: one of the kinds the page offers');
     assert.doesNotMatch(code, /SERVER_KINDS/);
     assert.match(code, /^const routerBox\s+= require\('\.\.\/utils\/journey-router'\);/m);
     assert.match(code, /if \(kind === 'router'\) return routerBox\.foreignRefs\(db, wid, config\);/);

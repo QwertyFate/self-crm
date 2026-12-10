@@ -2884,6 +2884,11 @@ body:has(#app.rail:not(.hidden)) #loading-overlay { left: var(--sb-width-rail); 
 .dd-lines > div { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: var(--fs-md); }
 .dd-lines .ic { color: var(--text-3); }
 .dd-lines a, .dd-lines span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The deal window's Contact box (DEAL_CONTACT_CHANGES): every detail of the contact as a list to fill in; the arrow in its head folds it to the lines above */
+.dd-ct .kv dd > .dd-ie { margin-right: 22px; }      /* the pencil shown on hover stands after the value: it keeps its room inside the box, clear of a link */
+.dd-ct .kv dd > .dd-ie-edit { flex: 1 1 auto; }     /* the box to type in takes the line */
+.dd-ct .kv dd > .ct-ext { margin-left: auto; }      /* write / call, at the end of the line */
+.dd-ct-help { margin-top: 12px; }
 .dd-lst + .dd-lst { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--divider); }
 .dd-lst-name { font-weight: 650; color: var(--text); } .dd-lst-name:hover { color: var(--link); }
 .dd-stat { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
@@ -3030,6 +3035,7 @@ body:has(#app.rail:not(.hidden)) #loading-overlay { left: var(--sb-width-rail); 
 [data-kind="sms"]      { --jr-c: var(--teal-600); --jr-bg: var(--teal-100);   --jr-bd: var(--teal-100); }
 [data-kind="task"]     { --jr-c: var(--neutral);  --jr-bg: var(--neutral-bg); --jr-bd: var(--neutral-bd); }
 [data-kind="move"]     { --jr-c: var(--violet);   --jr-bg: var(--violet-bg);  --jr-bd: var(--violet-bd); }
+[data-kind="assign"]   { --jr-c: var(--violet);   --jr-bg: var(--violet-bg);  --jr-bd: var(--violet-bd); }
 [data-kind="wait"]     { --jr-c: var(--neutral);  --jr-bg: var(--neutral-bg); --jr-bd: var(--neutral-bd); }
 [data-kind="branch"]   { --jr-c: var(--brand-ink); --jr-bg: var(--brand-subtle); --jr-bd: var(--brand-line); }
 [data-kind="router"]   { --jr-c: var(--brand-ink); --jr-bg: var(--brand-subtle); --jr-bd: var(--brand-line); }

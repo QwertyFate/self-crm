@@ -53,7 +53,7 @@ describe('every start, with the settings the real check takes', () => {
   const starts = entries(sections.Starts);
   test('each start of the CRM is named, and nothing that is none', () => {
     assert.deepEqual(Object.keys(starts).sort(), Object.keys(triggers.TRIGGERS).sort());
-    assert.equal(Object.keys(triggers.TRIGGERS).length, 29);
+    assert.equal(Object.keys(triggers.TRIGGERS).length, 30);
   });
   test('each of a start\'s settings is named — as required where the check refuses a start without it, as optional where it does not', () => {
     for (const [key, { uses }] of Object.entries(triggers.TRIGGERS)) {

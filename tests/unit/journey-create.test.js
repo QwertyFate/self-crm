@@ -258,7 +258,7 @@ describe('check: the lines', () => {
   });
   test('only a branch and a router have "else", only a router has "routes", and a router has no "next"', async () => {
     for (const kind of boxes.ACTIONS.filter(k => !['branch', 'router'].includes(k))) {
-      const base = { key: 'a', kind, title: 'x', body: 'x', wait_minutes: 5, config: kind === 'move' ? { stage_id: 30 } : {} };
+      const base = { key: 'a', kind, title: 'x', body: 'x', wait_minutes: 5, config: kind === 'move' ? { stage_id: 30 } : kind === 'assign' ? { to: 'contact' } : {} };
       assert.deepEqual(where(await check(flow([{ ...base, else: 'b' }, task('b')]))), ['a:line', 'b:unreachable'], `${kind}: else`);
       assert.deepEqual(where(await check(flow([{ ...base, routes: [{ name: 'x', next: null }] }]))), ['a:line'], `${kind}: routes`);
       assert.equal((await check(flow([{ ...base, next: 'b' }, task('b')]))).ok, true, `${kind}: next`);
@@ -408,7 +408,7 @@ describe('view: the plan as the console shows it', () => {
   });
   test('every kind of box the journey knows has its name — a kind added later fails here', () => {
     assert.deepEqual(Object.keys(maker.LABELS).sort(), ['start', ...boxes.ACTIONS].sort());
-    assert.deepEqual(maker.LABELS, { start: 'Start', call: 'Call (fonio)', email: 'Email', whatsapp: 'WhatsApp', sms: 'SMS', task: 'Task', move: 'Move to a stage', wait: 'Wait', branch: 'If / else', router: 'Router' });
+    assert.deepEqual(maker.LABELS, { start: 'Start', call: 'Call (fonio)', email: 'Email', whatsapp: 'WhatsApp', sms: 'SMS', task: 'Task', move: 'Move to a stage', assign: 'Assign the deal', wait: 'Wait', branch: 'If / else', router: 'Router' });
     assert.equal(maker.view({ start: {}, steps: [{ key: 'a', kind: 'teleport' }] }).steps[0].label, 'teleport');
     for (const none of [null, undefined, 'x', {}]) assert.deepEqual(maker.view(none), { start: { label: 'Start', settings: {}, next: null }, steps: [] });
   });

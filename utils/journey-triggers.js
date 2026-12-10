@@ -13,7 +13,9 @@
    Something that happens to a CONTACT (a call, a booking without a deal, a
    field, a document) counts for the deal it names, else for that contact's
    newest deal: one deal, so nobody gets everything twice. A contact without
-   any deal starts nothing.
+   any deal starts nothing. The one exception is contact_assigned: a new assignee
+   of a contact counts for EVERY deal of that contact (each deal is watched by
+   itself), so that all of them can follow.
 
    NOTHING FROM BEFORE. A start only sees what happens after the workflow was
    switched on (flow.activated_at): a deal made, a meeting booked, a moment
@@ -37,7 +39,7 @@
    each one's settings are):
      deals      lead · deal_manual · deal_import · deal_new · stage ·
                 stage_left · assigned · urgency · deal_field · manual
-     contacts   contact_field · document
+     contacts   contact_field · contact_assigned · document
      calls      call_result · call_inbound
      meetings   meeting_booked · meeting_moved · meeting_cancelled ·
                 meeting_before · meeting_after · notetaker
@@ -68,6 +70,7 @@
 const calcom      = require('./calcom');         // wallClock, utcFromWallClock: a moment on a zone's clock
 const fonioResult = require('./fonio-result');   // readResult: what a call's Body says
 const fonioStage  = require('./fonio-stage');    // eventOf, EVENTS: what came out of a call, as the stage rules read it
+const { CONTACT_BASE } = require('./journey-branch');   // name, email, phone, company: what every contact has, beside the workspace's own fields
 const ends        = require('./journey-ends');   // everything that can end a workflow for a deal, beside its stage (Part 13)
 
 const CATEGORIES = ['deals', 'contacts', 'calls', 'meetings', 'tasks', 'time', 'other'];
@@ -84,6 +87,7 @@ const TRIGGERS = {
   deal_field:        { cat: 'deals',    uses: ['field_key', 'value'] },
   manual:            { cat: 'deals',    uses: [] },
   contact_field:     { cat: 'contacts', uses: ['field_key', 'value'] },
+  contact_assigned:  { cat: 'contacts', uses: [] },
   document:          { cat: 'contacts', uses: ['doc_type'] },
   call_result:       { cat: 'calls',    uses: ['result'] },
   call_inbound:      { cat: 'calls',    uses: [] },
@@ -163,7 +167,10 @@ function checkStart(raw, { tz = null } = {}) {
     if (!intIn(c.min_urgency, 1, MAX_URGENCY)) return { code: 'start' };
     config.min_urgency = c.min_urgency;
   }
-  if (has('field_key')) {
+  if (has('field_key') && trigger === 'contact_field' && given(c.base)) {   // one of the four every contact has (as an If / else names them): no key beside it
+    if (typeof c.base !== 'string' || !CONTACT_BASE.includes(c.base)) return { code: 'field' };
+    config.base = c.base;
+  } else if (has('field_key')) {
     if (typeof c.field_key !== 'string' || !/^\S{1,120}$/.test(c.field_key)) return { code: 'field' };
     config.field_key = c.field_key;
   }
@@ -226,7 +233,7 @@ async function foreignRefs(db, wid, flowId, config) {
   if ((await foreignIds(db, 'pipeline_stages', wid, stages)).length) return 'stage';
   if (Array.isArray(c.webhook_ids) && (await foreignIds(db, 'workspace_webhook', wid, c.webhook_ids)).length) return 'webhooks';
   if (c.pipeline_id && (await foreignIds(db, 'pipelines', wid, [c.pipeline_id])).length) return 'pipeline';
-  if (usesOf(c.trigger).includes('field_key')) {
+  if (usesOf(c.trigger).includes('field_key') && !(c.trigger === 'contact_field' && CONTACT_BASE.includes(c.base))) {   // what every contact has needs no looking up
     const table = c.trigger === 'contact_field' ? 'custom_fields' : 'deal_fields';
     const { rows: [field] } = await db.query(`SELECT type FROM ${table} WHERE workspace_id = $1 AND field_key = $2`, [wid, String(c.field_key || '')]);
     if (!field || (c.trigger === 'date_field' && field.type !== 'date')) return 'field';
@@ -322,6 +329,7 @@ async function notYet(pool, flow, list) {
 // ── changes: what journey_watch remembers ───────────────────────────────────
 // What each watching start looks at now: a statement that yields subject (what is watched), deal_id (the deal a
 // change of it counts for) and value (text), with the workspace as $1 and the start's own values from $3.
+const BASE_COLUMN = { name: 'c.name', email: 'c.email', phone: 'c.phone', company: 'c.company' };   // CONTACT_BASE as the contacts table has it
 const WATCHES = {
   stage_left:      () => ({ sql: `SELECT d.id::text AS subject, d.id AS deal_id, COALESCE(d.stage_id, 0)::text AS value FROM deals d WHERE d.workspace_id = $1` }),
   stage_days:      () => ({ sql: `SELECT d.id::text AS subject, d.id AS deal_id, COALESCE(d.stage_id, 0)::text AS value FROM deals d WHERE d.workspace_id = $1` }),
@@ -329,8 +337,17 @@ const WATCHES = {
   urgency:         () => ({ sql: `SELECT d.id::text AS subject, d.id AS deal_id, COALESCE(d.urgency, 0)::text AS value FROM deals d WHERE d.workspace_id = $1` }),
   deal_field:      c => ({ sql: `SELECT d.id::text AS subject, d.id AS deal_id, COALESCE(d.custom_data->>$3::text, '') AS value FROM deals d WHERE d.workspace_id = $1`, params: [String(c.field_key || '')] }),
   // what belongs to a contact counts for the contact's newest deal — in the workflow's pipeline, where it has one
-  contact_field:   c => ({ sql: `SELECT c.id::text AS subject, (SELECT MAX(d.id) FROM deals d WHERE d.contact_id = c.id AND d.workspace_id = c.workspace_id AND ($4::int IS NULL OR d.pipeline_id = $4)) AS deal_id,
+  // one of the four every contact has is its column — a name out of BASE_COLUMN, never what was sent; a field of the workspace is a value ($3)
+  contact_field:   c => (Object.hasOwn(BASE_COLUMN, c.base)
+    ? { sql: `SELECT c.id::text AS subject, (SELECT MAX(d.id) FROM deals d WHERE d.contact_id = c.id AND d.workspace_id = c.workspace_id AND ($3::int IS NULL OR d.pipeline_id = $3)) AS deal_id,
+                     COALESCE(${BASE_COLUMN[c.base]}, '') AS value FROM contacts c WHERE c.workspace_id = $1`, params: [pipeOf(c)] }
+    : { sql: `SELECT c.id::text AS subject, (SELECT MAX(d.id) FROM deals d WHERE d.contact_id = c.id AND d.workspace_id = c.workspace_id AND ($4::int IS NULL OR d.pipeline_id = $4)) AS deal_id,
                                         COALESCE(c.custom_data->>$3::text, '') AS value FROM contacts c WHERE c.workspace_id = $1`, params: [String(c.field_key || ''), pipeOf(c)] }),
+  // The assignee of a deal's contact. Every deal is a subject of its own, so a change counts for ALL deals of that
+  // contact (not only the newest). The contact is part of the subject: a deal that is given another contact is
+  // something new to watch, not a change of assignee.
+  contact_assigned: () => ({ sql: `SELECT d.id::text || 'c' || c.id::text AS subject, d.id AS deal_id, COALESCE(c.assigned_to, 0)::text AS value
+                                     FROM deals d JOIN contacts c ON c.id = d.contact_id AND c.workspace_id = d.workspace_id WHERE d.workspace_id = $1` }),
   opt_out:         c => ({ sql: `SELECT c.id::text AS subject, (SELECT MAX(d.id) FROM deals d WHERE d.contact_id = c.id AND d.workspace_id = c.workspace_id AND ($3::int IS NULL OR d.pipeline_id = $3)) AS deal_id,
                                         CASE WHEN c.journey_opt_out THEN '1' ELSE '0' END AS value FROM contacts c WHERE c.workspace_id = $1`, params: [pipeOf(c)] }),
   onboarding_done: c => ({ sql: `SELECT c.id::text AS subject, (SELECT MAX(d.id) FROM deals d WHERE d.contact_id = c.id AND d.workspace_id = c.workspace_id AND ($3::int IS NULL OR d.pipeline_id = $3)) AS deal_id,
@@ -348,6 +365,7 @@ const FIRES = {
   urgency:         (was, now, c) => !c.min_urgency || (Number(now) >= Number(c.min_urgency) && Number(was) < Number(c.min_urgency)),
   deal_field:      (was, now, c) => (c.value ? now.trim().toLowerCase() === String(c.value).trim().toLowerCase() : true),
   contact_field:   (was, now, c) => (c.value ? now.trim().toLowerCase() === String(c.value).trim().toLowerCase() : true),
+  contact_assigned: () => true,   // every change, also to nobody (the deals can become unassigned with it)
   opt_out:         (was, now) => now === '1',
   onboarding_done: (was, now) => now === 'onboarding_abgeschlossen',
   meeting_moved:   () => true,

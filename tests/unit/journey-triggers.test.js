@@ -20,8 +20,8 @@ const ok = (raw, opts) => { const out = T.checkStart(raw, opts); assert.equal(ou
 const bad = (raw, code = 'start') => assert.deepEqual(T.checkStart(raw), { code }, JSON.stringify(raw));
 
 describe('the starts there are', () => {
-  test('29 of them, each in one of the seven categories', () => {
-    assert.equal(Object.keys(T.TRIGGERS).length, 29);
+  test('30 of them, each in one of the seven categories', () => {
+    assert.equal(Object.keys(T.TRIGGERS).length, 30);
     assert.deepEqual(T.CATEGORIES, ['deals', 'contacts', 'calls', 'meetings', 'tasks', 'time', 'other']);
     for (const [key, t] of Object.entries(T.TRIGGERS)) { assert.ok(T.CATEGORIES.includes(t.cat), key); assert.ok(Array.isArray(t.uses), key); }
     for (const cat of T.CATEGORIES) assert.ok(Object.values(T.TRIGGERS).some(t => t.cat === cat), `${cat} is not empty`);
@@ -241,7 +241,7 @@ describe('when a change sets a workflow off', () => {
     assert.equal(f('constructor', 'a', 'b'), false);
   });
   test('the starts that watch are the ones the CRM keeps no history for', () => {
-    assert.deepEqual(Object.keys(T.TRIGGERS).filter(T.watches).sort(), ['assigned', 'contact_field', 'deal_field', 'meeting_moved', 'onboarding_done', 'opt_out', 'stage_days', 'stage_left', 'task_done', 'urgency']);
+    assert.deepEqual(Object.keys(T.TRIGGERS).filter(T.watches).sort(), ['assigned', 'contact_assigned', 'contact_field', 'deal_field', 'meeting_moved', 'onboarding_done', 'opt_out', 'stage_days', 'stage_left', 'task_done', 'urgency']);
   });
 });
 
@@ -284,7 +284,7 @@ describe('finding deals', () => {
   });
   test('every statement is asked with the workflow\'s workspace first; a start limited to a pipeline passes it on', async () => {
     const now = new Date('2026-11-20T12:00:00Z');   // the day after the switch-on: a time of day has come once since
-    const starts = { lead: {}, deal_manual: {}, deal_import: {}, deal_new: {}, stage: { stage_id: 31 }, stage_left: { stage_id: 31 }, assigned: {}, urgency: {}, deal_field: { field_key: 'f' }, contact_field: { field_key: 'f' },
+    const starts = { lead: {}, deal_manual: {}, deal_import: {}, deal_new: {}, stage: { stage_id: 31 }, stage_left: { stage_id: 31 }, assigned: {}, urgency: {}, deal_field: { field_key: 'f' }, contact_field: { field_key: 'f' }, contact_assigned: {},
       document: {}, call_result: { result: 'interested' }, call_inbound: {}, meeting_booked: {}, meeting_moved: {}, meeting_cancelled: {}, meeting_before: { hours: 24 }, meeting_after: { hours: 2 }, notetaker: {},
       task_done: {}, task_overdue: {}, stage_days: { stage_id: 31, days: 3 }, quiet_days: { days: 5 }, date_field: { field_key: 'f', offset_days: 0, at: '00:00', tz: 'Europe/Berlin' },
       schedule: { stage_id: 31, weekdays: [1, 2, 3, 4, 5, 6, 7], at: '00:00', tz: 'Europe/Berlin' }, opt_out: {}, onboarding_done: {}, flow_done: { flow_id: 2 } };
@@ -478,5 +478,105 @@ describe('the file', () => {
     assert.match(db, /CREATE UNIQUE INDEX IF NOT EXISTS journey_runs_once_idx ON journey_runs \(flow_id, deal_id, event_key\)/);
     assert.match(db, /CREATE TABLE IF NOT EXISTS journey_watch \(\s+flow_id\s+INTEGER NOT NULL REFERENCES journey_flows\(id\) ON DELETE CASCADE,\s+subject\s+TEXT NOT NULL,\s+value\s+TEXT,\s+n\s+INTEGER NOT NULL DEFAULT 0,\s+since\s+TIMESTAMPTZ NOT NULL DEFAULT NOW\(\),\s+PRIMARY KEY \(flow_id, subject\)/);
     assert.ok(db.indexOf('DROP CONSTRAINT IF EXISTS journey_runs_flow_id_deal_id_key') < db.indexOf('journey_runs_once_idx'), 'the old rule goes before the new one comes');
+  });
+});
+
+// "The contact's assignee changes" (2026-12-10). Every other start that belongs to a contact counts for that
+// contact's NEWEST deal; this one counts for EVERY deal of the contact, so that all of them can follow the new
+// assignee. It does so by watching each deal by itself. On a real database: the log names the run.
+describe('the contact\'s assignee changes: every deal of that contact', () => {
+  const rec = answers => { const calls = []; return { calls, query: async (sql, p) => { const t = String(sql).replace(/\s+/g, ' ').trim(); calls.push({ sql: t, params: p }); return answers ? answers(t, p) : { rows: [], rowCount: 0 }; } }; };
+  const flow = (more = {}) => ({ id: 1, workspace_id: 7, activated_at: new Date('2026-11-19T08:00:00Z'), config: { trigger: 'contact_assigned', ...BASE, ...more } });
+  test('a start of the contacts, without settings of its own', () => {
+    assert.deepEqual(T.TRIGGERS.contact_assigned, { cat: 'contacts', uses: [] });
+    assert.deepEqual(ok({ trigger: 'contact_assigned', field_key: 'x', stage_id: 31, days: 3 }), { trigger: 'contact_assigned', ...BASE });
+    assert.deepEqual(Object.keys(T.TRIGGERS).filter(k => T.TRIGGERS[k].cat === 'contacts'), ['contact_field', 'contact_assigned', 'document']);
+    assert.equal(T.watches('contact_assigned'), true);
+  });
+  test('every change sets it off: to another person, to nobody, from nobody', () => {
+    for (const [was, now] of [['3', '7'], ['3', '0'], ['0', '3']]) assert.equal(T.fires('contact_assigned', was, now, {}), true, `${was} → ${now}`);
+  });
+  test('each deal is watched by itself, with its contact\'s assignee — not the newest deal alone', async () => {
+    const on = rec(), look = rec();
+    await T.baseline(on, flow()); await T.find(look, flow(), new Date());
+    for (const sql of [on.calls[1].sql, look.calls[0].sql]) {
+      assert.ok(sql.includes("SELECT d.id::text || 'c' || c.id::text AS subject, d.id AS deal_id, COALESCE(c.assigned_to, 0)::text AS value FROM deals d JOIN contacts c ON c.id = d.contact_id AND c.workspace_id = d.workspace_id WHERE d.workspace_id = $1"), sql);
+      assert.doesNotMatch(sql, /MAX\(d\.id\)/);
+    }
+    assert.deepEqual(on.calls[1].params, [7, 1]); assert.deepEqual(look.calls[0].params, [7, 1]);
+    assert.match(on.calls[0].sql, /^DELETE FROM journey_watch WHERE flow_id = \$1$/, 'switching on starts from what is there now');
+  });
+  test('one contact, three deals: all three are taken in, each with a key of its own; a deal seen for the first time is not', async () => {
+    const db = rec(t => {
+      if (t.startsWith('WITH cur AS')) return { rows: [{ subject: '11c5', deal_id: 11, value: '7', was: '3', fresh: false }, { subject: '12c5', deal_id: 12, value: '7', was: '3', fresh: false }, { subject: '13c5', deal_id: 13, value: '7', was: '3', fresh: false }, { subject: '14c5', deal_id: 14, value: '7', was: null, fresh: true }] };
+      if (t.startsWith('INSERT INTO journey_watch')) return { rows: [{ n: 2 }] };
+      if (t.startsWith('SELECT d.id FROM deals d')) return { rows: [{ id: 11 }, { id: 12 }, { id: 13 }] };
+      return { rows: [] };
+    });
+    const found = await T.find(db, flow(), new Date());
+    assert.deepEqual(found, [{ dealId: 11, key: 'c11c5.2.1795075200000' }, { dealId: 12, key: 'c12c5.2.1795075200000' }, { dealId: 13, key: 'c13c5.2.1795075200000' }]);
+    assert.equal(db.calls.filter(c => c.sql.startsWith('INSERT INTO journey_watch')).length, 4, 'all four are written down as seen');
+  });
+  test('limited to a pipeline: only that contact\'s deals in it', async () => {
+    const db = rec((t, p) => {
+      if (t.startsWith('WITH cur AS')) return { rows: [{ subject: '11c5', deal_id: 11, value: '7', was: '3', fresh: false }, { subject: '12c5', deal_id: 12, value: '7', was: '3', fresh: false }] };
+      if (t.startsWith('INSERT INTO journey_watch')) return { rows: [{ n: 1 }] };
+      if (t.startsWith('SELECT d.id FROM deals d')) { assert.deepEqual(p, [7, [11, 12], 4]); return { rows: [{ id: 12 }] }; }
+      return { rows: [] };
+    });
+    assert.deepEqual((await T.find(db, flow({ pipeline_id: 4 }), new Date())).map(x => x.dealId), [12]);
+  });
+});
+
+// "A contact field changes" also for what every contact has (2026-12-10): name, email, phone, company — saved as
+// `base`, as an If / else saves it. The column is a name out of a fixed list, never what was sent.
+describe('a contact field as the start: also what every contact has', () => {
+  const rec = () => { const calls = []; return { calls, query: async (sql, p) => { calls.push({ sql: String(sql).replace(/\s+/g, ' ').trim(), params: p }); return { rows: [], rowCount: 0 }; } }; };
+  test('one of the four is saved as `base`, without a key; anything else is refused', () => {
+    for (const base of ['name', 'email', 'phone', 'company']) assert.deepEqual(ok({ trigger: 'contact_field', base }), { trigger: 'contact_field', ...BASE, base });
+    assert.deepEqual(ok({ trigger: 'contact_field', base: 'email', field_key: 'kundenstatus', value: ' x ' }), { trigger: 'contact_field', ...BASE, base: 'email', value: 'x' }, 'never both: the key is left out');
+    for (const base of ['assigned_to', 'id', 'custom_data', 'name; DROP TABLE contacts', '', 5, ['name'], {}]) bad({ trigger: 'contact_field', base }, 'field');
+    assert.deepEqual(ok({ trigger: 'contact_field', base: null, field_key: 'kundenstatus' }), { trigger: 'contact_field', ...BASE, field_key: 'kundenstatus' }, 'no base: the key, as before');
+    bad({ trigger: 'contact_field' }, 'field');
+  });
+  test('only a contact field has them: a deal field with a `base` is a deal field by its key', () => {
+    assert.deepEqual(ok({ trigger: 'deal_field', base: 'name', field_key: 'finanzierung' }), { trigger: 'deal_field', ...BASE, field_key: 'finanzierung' });
+    bad({ trigger: 'deal_field', base: 'name' }, 'field');
+  });
+  test('what every contact has is not looked up among the workspace\'s fields; an own field still is', async () => {
+    const db = rec();
+    assert.equal(await T.foreignRefs(db, 7, 1, { trigger: 'contact_field', base: 'email' }), null);
+    assert.equal(db.calls.some(c => /custom_fields/.test(c.sql)), false);
+    const own = rec();
+    assert.equal(await T.foreignRefs(own, 7, 1, { trigger: 'contact_field', field_key: 'kundenstatus' }), 'field', 'not a field of this workspace');
+    assert.ok(own.calls.some(c => /FROM custom_fields WHERE workspace_id = \$1 AND field_key = \$2/.test(c.sql)));
+    const odd = rec();
+    assert.equal(await T.foreignRefs(odd, 7, 1, { trigger: 'contact_field', base: 'birthday', field_key: 'kundenstatus' }), 'field', 'a base nobody knows does not skip the look');
+  });
+  test('the watch reads that column — a name from the fixed list — for the newest deal, the pipeline passed on', async () => {
+    for (const base of ['name', 'email', 'phone', 'company']) {
+      const on = rec(), look = rec(), flow = { id: 1, workspace_id: 7, activated_at: new Date(), config: { trigger: 'contact_field', base, pipeline_id: 3 } };
+      await T.baseline(on, flow); await T.find(look, flow, new Date());
+      for (const call of [on.calls[1], look.calls[0]]) {
+        assert.ok(call.sql.includes(`COALESCE(c.${base}, '') AS value FROM contacts c WHERE c.workspace_id = $1`), call.sql);
+        assert.ok(call.sql.includes('(SELECT MAX(d.id) FROM deals d WHERE d.contact_id = c.id AND d.workspace_id = c.workspace_id AND ($3::int IS NULL OR d.pipeline_id = $3)) AS deal_id'));
+        assert.doesNotMatch(call.sql, /custom_data/);
+        assert.deepEqual(call.params, [7, 1, 3]);
+      }
+    }
+  });
+  test('what was sent never becomes part of the statement: a base that is none falls back to the key, as a value', async () => {
+    const look = rec();
+    await T.find(look, { id: 1, workspace_id: 7, activated_at: new Date(), config: { trigger: 'contact_field', base: "name, (SELECT 1)", field_key: 'k' } }, new Date());
+    assert.doesNotMatch(look.calls[0].sql, /SELECT 1\)|name,/);
+    assert.ok(look.calls[0].sql.includes("COALESCE(c.custom_data->>$3::text, '') AS value"));
+    assert.deepEqual(look.calls[0].params, [7, 1, 'k', null]);
+    assert.match(code, /^const BASE_COLUMN = \{ name: 'c\.name', email: 'c\.email', phone: 'c\.phone', company: 'c\.company' \};/m);
+    assert.deepEqual(Object.keys(new Function(`${code.match(/^const BASE_COLUMN = .*;/m)[0].split('//')[0]} return BASE_COLUMN;`)()), require('../../utils/journey-branch').CONTACT_BASE);
+  });
+  test('it fires like any field: every change, or only when it becomes the value', () => {
+    assert.equal(T.fires('contact_field', 'a@b.de', 'c@d.de', { base: 'email' }), true);
+    assert.equal(T.fires('contact_field', 'Alt GmbH', ' becker bau ', { base: 'company', value: 'Becker Bau' }), true);
+    assert.equal(T.fires('contact_field', 'Becker Bau', 'Neu AG', { base: 'company', value: 'Becker Bau' }), false);
   });
 });

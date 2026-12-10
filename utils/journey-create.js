@@ -73,7 +73,7 @@ const routerBox = require('./journey-router');     // setLine: a route's line is
 
 const KEY = /^[a-z][a-z0-9_]{0,29}$/;
 const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$/;   // updated_at as create() hands it back
-const LABELS = { start: 'Start', call: 'Call (fonio)', email: 'Email', whatsapp: 'WhatsApp', sms: 'SMS', task: 'Task', move: 'Move to a stage', wait: 'Wait', branch: 'If / else', router: 'Router' };
+const LABELS = { start: 'Start', call: 'Call (fonio)', email: 'Email', whatsapp: 'WhatsApp', sms: 'SMS', task: 'Task', move: 'Move to a stage', assign: 'Assign the deal', wait: 'Wait', branch: 'If / else', router: 'Router' };
 // The maker's own problems; every other code is the journey's, with the journey's sentence (boxes.ERRORS).
 const MESSAGES = {
   key:         'A box is named by a key: a lower-case letter, then up to 29 lower-case letters, digits or underscores, and no two boxes share one',

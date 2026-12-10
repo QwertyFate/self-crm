@@ -51,7 +51,7 @@ const dataTools = require('./assistant-data');   // a workspace's own rows: thre
 // The kinds of box a workflow has beside its start, and its limits — the journey's own (routes/journey.js ACTIONS and
 // MAX_*, utils/journey-router.js). They stand here a second time because that file opens the database; the test
 // holds the two against each other.
-const KINDS = ['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'wait', 'branch', 'router'];
+const KINDS = ['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'assign', 'wait', 'branch', 'router'];
 const LIMITS = { workflows_max: 20, boxes_max: 60 };
 const MAX_OPTIONS = 50, MAX_OPTION = 100;   // what of a field's list of choices is told
 

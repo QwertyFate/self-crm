@@ -121,6 +121,7 @@ Deals:
 
 Contacts:
 - contact_field: a field of the contact changed. Settings: field_key (required, the key of one of the workspace's contact fields), value (optional, as for deal_field).
+- contact_assigned: the assignee of the deal's contact changed, also to nobody; unlike the other contact starts it counts for every deal of that contact, not only the newest. No settings.
 - document: a document was added to the contact. Settings: doc_type (optional, one of vertrag, aufnahme, sonstiges: the document's kind as the CRM names it; left out: any document).
 
 Calls (fonio):
@@ -186,6 +187,7 @@ Every step has wait_minutes: how long after the step before it (or after the sta
 - sms: a task for that person to send an SMS; nothing is sent by itself. title is required, body is the message.
 - call: fonio is asked to call the deal's contact. title is required (it names the step); body is not used. config is {}. Needs fonio connected and switched on (connected.fonio_on) and a contact with a phone number; otherwise nobody is called and the workflow goes on.
 - move: the deal is moved to a stage. config is { "stage_id": … } (required). title is optional.
+- assign: the deal is given to somebody. config is { "to": "contact" } (whoever the deal's contact is assigned to; nobody, if the contact is assigned to nobody) or { "to": "member", "user_id": … } (one person of the workspace). title is optional.
 - wait: nothing happens; the step only takes time. Either wait_minutes above 0, or config { "until": "HH:MM" } to wait until that time of day, optionally with "weekdays": a list of 1 (Monday) to 7 (Sunday) to wait for one of those days; or both: first the minutes, then until the time. A wait with neither is refused. title is optional.
 - branch: an If / else. config is one question (the next section). next is where the deal goes when the answer is yes, else where it goes when it is no. Nothing is done to the deal. title is optional.
 - router: several routes out. routes is a list of 1 to 6 routes, each with name (up to 60 characters, may be empty), when (one question, or null for "every deal") and next. A deal goes down EVERY route whose question is answered with yes, side by side: it is then at several places of the workflow at once. else is where it goes when no route says yes. config is {}; a router has no next. Two routes should not lead to the same step, or that step happens twice for a deal on both. title is optional.

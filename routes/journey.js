@@ -14,6 +14,9 @@
      email     an email (title = its subject, body = its text, plain or HTML)
      whatsapp, sms, task   something a person does, with a title and a text
      move      the deal is moved to a stage (config.stage_id)
+     assign    the deal is given to somebody (2026-12-10): config.to 'contact' (whoever
+               the deal's contact is assigned to, also nobody) or 'member'
+               (config.user_id, a member of the workspace)
      branch    a question about the deal with TWO lines out (Part 11,
                utils/journey-branch.js): next_id is where "yes" leads,
                else_id where "no" leads; config.test names the question
@@ -122,7 +125,7 @@ const visibility  = require('../utils/visibility');         // members held to w
 
 router.use(requireAuth);
 
-const ACTIONS = ['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'wait', 'branch', 'router'];
+const ACTIONS = ['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'assign', 'wait', 'branch', 'router'];
 const MAX_FLOWS = 20, MAX_NODES = 60, MAX_NAME = 80, MAX_TITLE = 120, MAX_BODY = 20000, MAX_WAIT = 365 * 24 * 60, MAX_IDS = 20;
 const FLOW_COLUMNS = 'id, name, active, updated_at';
 const NODE_COLUMNS = 'id, flow_id, kind, title, body, wait_minutes, config, next_id, x, y, else_id';
@@ -179,7 +182,7 @@ function requireManage(req, res, next) {
 function actionOf(kind, body, tz, stored = null) {
   const b = body && typeof body === 'object' ? body : {};
   const title = typeof b.title === 'string' ? b.title.trim() : '';
-  if (title.length > MAX_TITLE || (!title && !['move', 'wait', 'branch', 'router'].includes(kind))) return { code: 'title' };   // a move is named by its stage, a wait by its time, a branch by its question, a router by its routes
+  if (title.length > MAX_TITLE || (!title && !['move', 'assign', 'wait', 'branch', 'router'].includes(kind))) return { code: 'title' };   // a move is named by its stage, an assign by whom the deal goes to, a wait by its time, a branch by its question, a router by its routes
   const text = b.body === undefined || b.body === null ? '' : b.body;
   if (typeof text !== 'string' || text.length > MAX_BODY) return { code: 'body' };
   const wait = b.wait_minutes === undefined ? 0 : b.wait_minutes;
@@ -195,6 +198,11 @@ function actionOf(kind, body, tz, stored = null) {
     const stageId = typeof b.config?.stage_id === 'number' ? idOf(b.config.stage_id) : null;
     if (!stageId) return { code: 'stage' };
     config.stage_id = stageId;
+  }
+  if (kind === 'assign') {   // to whoever the deal's contact is assigned to, or to one member (theirs: foreignRefs)
+    if (b.config?.to === 'contact') config.to = 'contact';
+    else if (b.config?.to === 'member' && typeof b.config.user_id === 'number' && idOf(b.config.user_id)) { config.to = 'member'; config.user_id = b.config.user_id; }
+    else return { code: 'user' };
   }
   if (kind === 'branch') {
     const asked = branch.checkBranch(b.config, { tz: typeof tz === 'string' && tz ? tz : triggers.FALLBACK_ZONE });   // a day is compared on the saver's clock
@@ -241,6 +249,7 @@ async function foreignRefs(db, wid, kind, config, flowId = null) {
   if (kind === 'start') return triggers.foreignRefs(db, wid, flowId, config);
   if (kind === 'branch') return branch.foreignRefs(db, wid, config);
   if (kind === 'router') return routerBox.foreignRefs(db, wid, config);   // what each route's question names
+  if (kind === 'assign') return config.to === 'member' && (await foreignIds(db, 'users', wid, [config.user_id])).length ? 'user' : null;
   return (await foreignIds(db, 'pipeline_stages', wid, config.stage_id ? [config.stage_id] : [])).length ? 'stage' : null;
 }
 

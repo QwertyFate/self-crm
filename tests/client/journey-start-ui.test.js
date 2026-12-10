@@ -28,7 +28,11 @@ const TRIGGERS = constOf('JOURNEY_TRIGGERS');
 const CONSTS = ['JOURNEY_CATEGORIES', 'JOURNEY_CAT_KEYS', 'JOURNEY_CAT_ICONS', 'JOURNEY_TRIGGERS', 'JOURNEY_RESULT_KEYS', 'JOURNEY_DOC_KEYS', 'JOURNEY_URGENCY_KEYS', 'JOURNEY_DAY_KEYS', 'JOURNEY_START_MAX', 'JOURNEY_STOP_ON_KEYS',
   'JOURNEY_STAGE_RULES', 'JOURNEY_STOP_GROUPS', 'JOURNEY_STOP_HEADS', 'JOURNEY_STOP_USES', 'JOURNEY_STOP_ICONS', 'JOURNEY_STOP_TITLES', 'JOURNEY_STOP_HINTS', 'JOURNEY_STOP_PARTS'];
 const PAGE_FNS = ['journeySend', 'journeyWaitText', 'journeyPipelines', 'journeyFlow', 'journeyStageName', 'journeyWindow', 'journeyStageOptions', 'journeyBoxView', 'journeyErrorText'];
+// the four details every contact has are listed the way an If / else lists them (journey-branch.js)
+const branchJs = read('public/js/journey-branch.js');
 const extra = [
+  sliceConst('public/js/journey-branch.js', 'JOURNEY_CONTACT_BASE'), sliceConst('public/js/journey-branch.js', 'JOURNEY_BASE_KEYS'),
+  sliceFn(branchJs, 'journeyBranchBase', 'journey-branch.js'), sliceFn(branchJs, 'journeyContactFieldOptions', 'journey-branch.js'),
   sliceFn(core, 'esc', 'core.js'),
   sliceConst('public/js/core.js', 'TRANSLATIONS'),
   sliceConst('public/js/core.js', 'ICON_ALIAS'),
@@ -100,7 +104,7 @@ function open(config, state = {}) {
 }
 // every start with settings that are complete, as the server saves them (without the zone, which the server stamps)
 const EVERY = { lead: { webhook_ids: [5] }, deal_manual: {}, deal_import: {}, deal_new: {}, stage: { stage_id: 31 }, stage_left: { stage_id: 32 }, assigned: {}, urgency: { min_urgency: 3 },
-  deal_field: { field_key: 'finanzierung', value: 'ja' }, manual: {}, contact_field: { field_key: 'kundenstatus' }, document: { doc_type: 'vertrag' }, call_result: { result: 'not_reached' }, call_inbound: {},
+  deal_field: { field_key: 'finanzierung', value: 'ja' }, manual: {}, contact_field: { field_key: 'kundenstatus' }, contact_assigned: {}, document: { doc_type: 'vertrag' }, call_result: { result: 'not_reached' }, call_inbound: {},
   meeting_booked: {}, meeting_moved: {}, meeting_cancelled: {}, meeting_before: { hours: 24 }, meeting_after: { hours: 2 }, notetaker: {}, task_done: {}, task_overdue: {}, stage_days: { stage_id: 31, days: 3 },
   quiet_days: { days: 14 }, date_field: { field_key: 'einzug', offset_days: -7, at: '08:30' }, schedule: { stage_id: 41, weekdays: [1, 3], at: '09:00' }, opt_out: {}, onboarding_done: {}, flow_done: { flow_id: 11 } };
 
@@ -387,7 +391,16 @@ describe('the start\'s window', () => {
     assert.match(chooser, /data-jt-cat="meetings" aria-selected="true"/);
     assert.match(chooser, /data-jt-trig="meeting_booked" aria-checked="false"/);
     assert.equal(F.__page().fields.trigger.value, 'stage');
-    assert.deepEqual(hiddenParts(), ['pipeline', 'stage', 'stop'], 'the stage start\'s settings are still the ones shown');
+    // Until 2026-12-10 the chosen start's settings stayed on screen under the other category's cards — a deal
+    // field's Field and Value under the contact starts looked like theirs ("the fields stack"). Now they are put
+    // away while another category is open, and stand there again, as they were, when its own category is.
+    assert.deepEqual(hiddenParts(), ['pipeline', 'stop'], 'only what every start has');
+    assert.equal(F.__page().fields.stage.value, '31', 'what was chosen is kept');
+    press('click [data-jt-cat]', {}, { dataset: { jtCat: 'deals' } });
+    assert.match(F.__page().fields.chooser.innerHTML, /data-jt-trig="stage" aria-checked="true"/);
+    assert.deepEqual(hiddenParts(), ['pipeline', 'stage', 'stop'], 'back under its own cards the settings are there again');
+    assert.equal(F.__page().fields.stage.value, '31');
+    press('click [data-jt-cat]', {}, { dataset: { jtCat: 'meetings' } });
     press('click [data-jt-cat]', {}, { dataset: { jtCat: 'nowhere' } });
     assert.match(F.__page().fields.chooser.innerHTML, /data-jt-cat="meetings" aria-selected="true"/, 'a tab that is none changes nothing');
   });
@@ -403,8 +416,18 @@ describe('the start\'s window', () => {
     press('click [data-jt-cat]', {}, { dataset: { jtCat: 'contacts' } });
     f.field.value = 'einzug';
     press('click [data-jt-trig]', {}, { dataset: { jtTrig: 'contact_field' } });
-    assert.equal(f.field.innerHTML, '<option value="" selected>— choose —</option><option value="kundenstatus">Kundenstatus</option>');
+    // a contact's field: what every contact has first, then the workspace's own fields (2026-12-10)
+    assert.equal(f.field.innerHTML, '<option value="" selected>— choose —</option><optgroup label="Contact details"><option value="base name">Name</option><option value="base email">Email</option><option value="base phone">Phone</option>'
+      + '<option value="base company">Company</option></optgroup><optgroup label="Own fields"><option value="kundenstatus">Kundenstatus</option></optgroup>');
     assert.equal(f.field.value, '', 'a field chosen for another start is not carried over');
+    f.value.value = 'Haus';
+    press('click [data-jt-cat]', {}, { dataset: { jtCat: 'deals' } });
+    assert.deepEqual(hiddenParts(), ['pipeline', 'stop'], 'the contact field\'s Field and Value do not stand under the deal starts');
+    press('click [data-jt-trig]', {}, { dataset: { jtTrig: 'deal_field' } });
+    assert.equal(f.value.value, '', 'nor is the value typed for the field of before carried over');
+    assert.deepEqual(hiddenParts(), ['field', 'pipeline', 'stop', 'value']);
+    press('click [data-jt-cat]', {}, { dataset: { jtCat: 'contacts' } });
+    press('click [data-jt-trig]', {}, { dataset: { jtTrig: 'contact_field' } });
     press('click [data-jt-trig]', {}, { dataset: { jtTrig: 'constructor' } });
     assert.equal(f.trigger.value, 'contact_field', 'a card that is no start changes nothing');
   });
@@ -1161,5 +1184,56 @@ describe('the look', () => {
     assert.match(css, /^\.jt-cat:focus-visible, \.jt-trig:focus-visible \{ outline: none; box-shadow: var\(--focus-ring\); \}$/m);
     assert.match(css, /^\[hidden\] \{ display: none !important; \}$/m);
     assert.doesNotMatch(css, /\.field\s*\{[^}]*display:[^}]*!important/, 'no rule of a field outranks hidden');
+  });
+});
+
+// "A contact field changes" could only name one of the workspace's own contact fields. Since 2026-12-10 it can also
+// name what every contact has — name, email, phone, company — saved as `base` (never beside a key), as an If / else
+// saves it.
+describe('a contact field as the start: also what every contact has', () => {
+  test('the list: the four details first, then the own fields; a workspace without own fields still has the four', () => {
+    fill();
+    assert.match(F.journeyStartFieldOptions('contact_field', 'base email'), /<optgroup label="Contact details">.*<option value="base email" selected>Email<\/option>.*<\/optgroup><optgroup label="Own fields"><option value="kundenstatus">Kundenstatus<\/option><\/optgroup>$/);
+    fill({ contact: [] });
+    assert.equal(F.journeyStartFieldOptions('contact_field', ''), '<option value="" selected>— choose —</option><optgroup label="Contact details"><option value="base name">Name</option><option value="base email">Email</option><option value="base phone">Phone</option><option value="base company">Company</option></optgroup>');
+    fill({ lang: 'de' });
+    assert.match(F.journeyStartFieldOptions('contact_field', ''), /<optgroup label="Kontaktdaten"><option value="base name">Name<\/option><option value="base email">E-Mail<\/option><option value="base phone">Telefon<\/option><option value="base company">Firma<\/option>/);
+  });
+  test('a deal field and a date field keep their own lists: no contact details among them', () => {
+    fill();
+    for (const trigger of ['deal_field', 'date_field']) assert.doesNotMatch(F.journeyStartFieldOptions(trigger, ''), /base |optgroup/, trigger);
+  });
+  test('chosen, it is sent as `base` — without a key — and the server saves exactly that; with a value too', () => {
+    fill();
+    for (const base of ['name', 'email', 'phone', 'company']) {
+      const sent = F.journeyStartConfig(F.journeyStartState({ ...BASE, trigger: 'contact_field', base }));
+      assert.equal(sent.error, undefined, base);
+      assert.equal(sent.config.base, base); assert.equal('field_key' in sent.config, false);
+      assert.deepEqual(server.checkStart(sent.config).config, { ...BASE, trigger: 'contact_field', base });
+    }
+    const withValue = F.journeyStartConfig(F.journeyStartState({ ...BASE, trigger: 'contact_field', base: 'company', value: 'Becker Bau' }));
+    assert.deepEqual(server.checkStart(withValue.config).config, { ...BASE, trigger: 'contact_field', base: 'company', value: 'Becker Bau' });
+  });
+  test('an own field is sent by its key as before, without `base`', () => {
+    fill();
+    const sent = F.journeyStartConfig(F.journeyStartState({ ...BASE, trigger: 'contact_field', field_key: 'kundenstatus' }));
+    assert.equal(sent.config.field_key, 'kundenstatus'); assert.equal('base' in sent.config, false);
+  });
+  test('opened again, the saved detail is the chosen line; one a newer server knows is not', () => {
+    fill();
+    assert.equal(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'contact_field', base: 'phone' }), 10).field, 'base phone');
+    assert.equal(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'contact_field', base: 'birthday' }), 10).field, '');
+    assert.equal(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'deal_field', base: 'phone', field_key: 'finanzierung' }), 10).field, 'finanzierung', 'only a contact field has them');
+  });
+  test('the start box names it; an own field with the key "name" is not mistaken for it', () => {
+    fill();
+    assert.ok(lines({ trigger: 'contact_field', base: 'email' }).includes('Field: Email'), lines({ trigger: 'contact_field', base: 'email' }).join(' | '));
+    assert.ok(lines({ trigger: 'contact_field', base: 'email', value: 'x@y.de' }).some(l => /x@y\.de/.test(l)));
+    fill({ lang: 'de' });
+    assert.ok(lines({ trigger: 'contact_field', base: 'company' }).includes('Feld: Firma'));
+    fill({ contact: [{ field_key: 'name', name: 'Rufname', type: 'text' }] });
+    assert.ok(lines({ trigger: 'contact_field', field_key: 'name' }).includes('Field: Rufname'));
+    assert.ok(lines({ trigger: 'contact_field', base: 'name' }).includes('Field: Name'));
+    assert.ok(lines({ trigger: 'contact_field', base: 'birthday' }).some(l => l === 'Field: ' + dict.en.jt_l_field_gone), 'a detail nobody knows is said to be gone');
   });
 });

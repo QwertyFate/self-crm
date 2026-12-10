@@ -241,6 +241,33 @@ async function doTask(pool, x, tell, now) {
   return { status: 'done', detail: x.assigned_to ? 'assigned' : 'unassigned' };
 }
 
+// "Assign the deal" (2026-12-10): to whoever the deal's contact is assigned to — also to nobody, so that the deals
+// of a contact follow it — or to one member. The person is looked up in the workspace each time: someone who left
+// gets nothing. Written down on the deal like a move, and the new person is told like after an assignment by hand.
+async function doAssign(pool, x, tell) {
+  const c = x.config || {}, byContact = c.to === 'contact';
+  if (!byContact && c.to !== 'member') return { status: 'skipped', detail: 'unknown_kind' };
+  if (byContact && !x.contact_id) return { status: 'skipped', detail: 'no_contact' };
+  const wanted = byContact ? (x.contact_assigned_to ? Number(x.contact_assigned_to) : null) : Number(c.user_id) || 0;
+  let person = null;
+  if (wanted !== null) {
+    ({ rows: [person] } = await pool.query('SELECT id, name FROM users WHERE id = $1 AND workspace_id = $2', [wanted, x.workspace_id]));
+    if (!person) return { status: 'failed', detail: 'member_gone' };
+  }
+  if ((x.assigned_to ? Number(x.assigned_to) : null) === wanted) return { status: 'skipped', detail: 'same_assignee' };
+  await pool.query('UPDATE deals SET assigned_to = $3, updated_at = NOW() WHERE id = $1 AND workspace_id = $2', [x.deal_id, x.workspace_id, wanted]);
+  await pool.query(
+    `INSERT INTO activities (workspace_id, contact_id, deal_id, type, content, created_by, source) VALUES ($1,$2,$3,'note',$4,NULL,'journey')`,
+    [x.workspace_id, x.contact_id || null, x.deal_id, `Workflow · ${person ? `Deal zugewiesen an ${person.name}` : 'Zuweisung des Deals entfernt'}\n\nWorkflow: ${x.flow_name}`]
+  ).catch(() => {});
+  try {
+    if (person && tell.notifyUser) {
+      await tell.notifyUser(x.workspace_id, null, person.id, { type: 'deal_updated', category: 'deals', title: `Deal assigned to you: ${x.deal_title}`,
+        body: `Workflow „${x.flow_name}“`, entityType: 'deal', entityId: x.deal_id });
+    }
+  } catch (err) { console.error('journey: telling about the assigned deal failed:', err?.message || err); }
+  return { status: 'done', detail: person ? person.name : 'deal_unassigned' };
+}
 async function doMove(pool, x, tell) {
   const stageId = Number(x.config && x.config.stage_id) || 0;
   const { rows: [stage] } = await pool.query('SELECT id, name, pipeline_id FROM pipeline_stages WHERE id = $1 AND workspace_id = $2', [stageId, x.workspace_id]);
@@ -394,7 +421,7 @@ async function runOne(pool, id, { now = new Date(), tell = {} } = {}) {
   let res;
   try {
     res = x.kind === 'wait' ? { status: 'done', detail: 'waited' } : x.kind === 'branch' ? await doBranch(pool, x, now) : x.kind === 'router' ? await doRouter(pool, x, now) : x.kind === 'email' ? await doEmail(pool, x, now, tell) : x.kind === 'call' ? await doCall(pool, x, now)
-      : x.kind === 'move' ? await doMove(pool, x, tell) : x.kind in TASK_PREFIX ? await doTask(pool, x, tell, now) : { status: 'skipped', detail: 'unknown_kind' };
+      : x.kind === 'move' ? await doMove(pool, x, tell) : x.kind === 'assign' ? await doAssign(pool, x, tell) : x.kind in TASK_PREFIX ? await doTask(pool, x, tell, now) : { status: 'skipped', detail: 'unknown_kind' };
   } catch (err) {
     console.error('journey: a step failed:', err?.message || err);
     res = { status: 'failed', detail: 'error' };

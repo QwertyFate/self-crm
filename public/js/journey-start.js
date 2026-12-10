@@ -72,6 +72,7 @@ const JOURNEY_TRIGGERS = {
   deal_field:        { cat: 'deals',    uses: ['field_key', 'value'],             title: 'jt_t_deal_field',        hint: 'jt_h_deal_field' },
   manual:            { cat: 'deals',    uses: [],                                 title: 'jt_t_manual',            hint: 'jt_h_manual' },
   contact_field:     { cat: 'contacts', uses: ['field_key', 'value'],             title: 'jt_t_contact_field',     hint: 'jt_h_contact_field' },
+  contact_assigned:  { cat: 'contacts', uses: [],                                 title: 'jt_t_contact_assigned',  hint: 'jt_h_contact_assigned' },
   document:          { cat: 'contacts', uses: ['doc_type'],                       title: 'jt_t_document',          hint: 'jt_h_document' },
   call_result:       { cat: 'calls',    uses: ['result'],                         title: 'jt_t_call_result',       hint: 'jt_h_call_result' },
   call_inbound:      { cat: 'calls',    uses: [],                                 title: 'jt_t_call_inbound',      hint: 'jt_h_call_inbound' },
@@ -160,7 +161,8 @@ function journeyStartLines(node) {
   if (has('min_urgency') && JOURNEY_URGENCY_KEYS[c.min_urgency]) lines.push(tf('jt_l_urgency', { level: t(JOURNEY_URGENCY_KEYS[c.min_urgency]) }));
   if (has('field_key')) {
     const field = journeyStartFields(c.trigger).find(f => f.field_key === c.field_key);
-    lines.push(tf('jt_l_field', { name: field ? field.name : t('jt_l_field_gone') }));
+    const base = c.trigger === 'contact_field' && JOURNEY_CONTACT_BASE.includes(c.base) ? t(JOURNEY_BASE_KEYS[c.base]) : '';   // one of the four every contact has
+    lines.push(tf('jt_l_field', { name: base || (field && (c.base === undefined || c.base === null) ? field.name : t('jt_l_field_gone')) }));
   }
   if (has('value') && c.value) lines.push(tf('jt_l_value', { value: c.value }));
   if (has('doc_type') && JOURNEY_DOC_KEYS[c.doc_type]) lines.push(tf('jt_l_doc', { type: t(JOURNEY_DOC_KEYS[c.doc_type]) }));
@@ -210,7 +212,10 @@ function journeyStartChooserHtml(cat, trigger) {
   return `<div class="jt-cats" role="tablist" aria-label="${esc(t('jt_cats_aria'))}">${tabs}</div><div class="jt-trigs" role="radiogroup" aria-label="${esc(t('jt_trigs_aria'))}">${cards}</div>`;
 }
 // The fields a start can choose, as the options of a list.
+// A contact's field: what every contact has (name, email, phone, company — the value 'base <word>', as an If / else
+// lists them: journey-branch.js), then the workspace's own fields.
 function journeyStartFieldOptions(trigger, chosen) {
+  if (trigger === 'contact_field') return journeyContactFieldOptions(chosen);
   return journeyOption('', t('jt_opt_choose'), chosen) + journeyStartFields(trigger).map(f => journeyOption(f.field_key, f.name, chosen)).join('');
 }
 
@@ -222,7 +227,7 @@ function journeyStartState(config) {
   return {
     trigger: known ? c.trigger : '',
     from: Array.isArray(c.webhook_ids) ? 'some' : 'all', webhooks: Array.isArray(c.webhook_ids) ? [...c.webhook_ids].sort((a, b) => a - b) : [],
-    stage: String(c.stage_id || ''), urgency: String(c.min_urgency || ''), field: String(c.field_key || ''), value: String(c.value || ''), doc: String(c.doc_type || ''), result: String(c.result || ''),
+    stage: String(c.stage_id || ''), urgency: String(c.min_urgency || ''), field: c.trigger === 'contact_field' && c.base !== undefined && c.base !== null ? 'base ' + c.base : String(c.field_key || ''), value: String(c.value || ''), doc: String(c.doc_type || ''), result: String(c.result || ''),
     hours: String(c.hours || ''), days: String(c.days || ''), when: off < 0 ? 'before' : off > 0 ? 'after' : 'on', offset: off ? String(Math.abs(off)) : '', at: String(c.at || '09:00'),
     weekdays: Array.isArray(c.weekdays) ? [...c.weekdays].sort((a, b) => a - b) : [], flow: String(c.flow_id || ''), pipeline: String(c.pipeline_id || ''),
     // where it ends: the rules that are ticked, in the list's order (a stage rule is ticked when the start names such
@@ -245,7 +250,7 @@ function journeyStartShown(start, flowId) {
   return { ...start,
     webhooks: start.webhooks.filter(id => journeyWebhooks.some(w => w.id === id)),
     stage: stageIds.some(id => String(id) === start.stage) ? start.stage : '',
-    field: journeyStartFields(start.trigger).some(f => f.field_key === start.field) ? start.field : '',
+    field: journeyStartFields(start.trigger).some(f => f.field_key === start.field) || (start.trigger === 'contact_field' && journeyBranchBase(start.field)) ? start.field : '',
     flow: otherFlow(start.flow) ? start.flow : '',
     pipeline: journeyPipelines().some(p => String(p.id) === start.pipeline) ? start.pipeline : '',
     arrive: start.arrive.filter(id => stageIds.includes(id)), leave: start.leave.filter(id => stageIds.includes(id)),
@@ -270,7 +275,11 @@ function journeyStartConfig(now) {
   }
   if (has('stage_id')) { if (!now.stage) return { error: 'jt_err_stage', part: 'stage' }; config.stage_id = Number(now.stage); }
   if (has('min_urgency') && now.urgency) config.min_urgency = Number(now.urgency);
-  if (has('field_key')) { if (!now.field) return { error: 'jt_err_field', part: 'field' }; config.field_key = now.field; }
+  if (has('field_key')) {
+    if (!now.field) return { error: 'jt_err_field', part: 'field' };
+    const base = now.trigger === 'contact_field' ? journeyBranchBase(now.field) : '';
+    if (base) config.base = base; else config.field_key = now.field;
+  }
   if (has('value') && now.value) config.value = now.value;
   if (has('doc_type') && now.doc) config.doc_type = now.doc;
   if (has('result')) { if (!now.result) return { error: 'jt_err_result', part: 'result' }; config.result = now.result; }
@@ -461,7 +470,10 @@ function openJourneyStart(node) {
     } });
   // only what belongs to the chosen start is shown; the chooser is drawn again with the open category and the chosen card
   const sync = () => {
-    const trigger = w.el('trigger').value, uses = journeyStartUses(trigger), show = (part, on) => { w.el(part).hidden = !on; };
+    // A start's settings stand under its card. While the cards of ANOTHER category are shown (a tab was pressed, no
+    // card yet), they are put away: a deal field's Field and Value under the contact starts looked like theirs.
+    const trigger = w.el('trigger').value, mine = Object.hasOwn(JOURNEY_TRIGGERS, trigger) && JOURNEY_TRIGGERS[trigger].cat === cat;
+    const uses = mine ? journeyStartUses(trigger) : [], show = (part, on) => { w.el(part).hidden = !on; };
     w.el('chooser').innerHTML = journeyStartChooserHtml(cat, trigger);
     show('w-none', !trigger);
     show('w-from', uses.includes('webhook_ids')); show('whs', w.el('from').value === 'some');
@@ -489,6 +501,7 @@ function openJourneyStart(node) {
     const field = w.el('field');
     field.innerHTML = journeyStartFieldOptions(next, '');   // another start chooses from other fields
     field.value = '';
+    w.el('value').value = '';   // and the value that was typed for the field of before goes with it
     w.el('trigger').value = next;
     w.el('err').hidden = true;
     sync();

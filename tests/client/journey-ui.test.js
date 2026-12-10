@@ -20,7 +20,7 @@ const dict = new Function(sliceConst('public/js/core.js', 'TRANSLATIONS').replac
 const count = (src, needle) => src.split(needle).length - 1;
 const pageStart = html.indexOf('<section id="page-journey"');
 const page = html.slice(pageStart, html.indexOf('</section>', pageStart));
-const ACTIONS = ['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'wait', 'branch', 'router'];   // 'wait': a box that only takes time (Part 10); 'router': several routes out (Part 24); 'branch': a question with two lines out (Part 11)
+const ACTIONS = ['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'assign', 'wait', 'branch', 'router'];   // 'wait': a box that only takes time (Part 10); 'router': several routes out (Part 24); 'branch': a question with two lines out (Part 11)
 const constOf = name => new Function(`${sliceConst('public/js/journey.js', name)} return ${name};`)();
 
 // the sandbox: the page's own state, a recording api/ui/document, a window whose fields the test fills, and the real t/tf/esc/icon
@@ -80,12 +80,12 @@ const extra = [
    function __opt(k, v) { if (k === 'confirm') __confirm = v; else if (k === 'unsaved') __unsaved = v; else if (k === 'throw') __throw = v; else if (k === 'checks') __checks = v; else if (k === 'mail') journeyMail = v; }
    function __page() { return { log: __log, els: __els, fields: __fields, handlers: __handlers }; }`,
 ].join('\n');
-const NAMES = ['resetJourneyUI', 'journeyErrorText', 'journeyTestErrorText', 'journeySend', 'journeyWaitText', 'journeyDurationText', 'journeyWaitLines', 'openJourneyWait', 'journeyWaitParts', 'journeyWaitMinutes', 'journeyPipelines', 'journeyFlow', 'journeyStageName', 'journeyLayout', 'journeyChain',
+const NAMES = ['journeyAssignTitle', 'resetJourneyUI', 'journeyErrorText', 'journeyTestErrorText', 'journeySend', 'journeyWaitText', 'journeyDurationText', 'journeyWaitLines', 'openJourneyWait', 'journeyWaitParts', 'journeyWaitMinutes', 'journeyPipelines', 'journeyFlow', 'journeyStageName', 'journeyLayout', 'journeyChain',
   'journeyPlaces', 'journeyCanvasSize', 'journeyLinePath', 'journeyPart', 'journeyEdges', 'journeyRects', 'journeyLinesHtml', 'journeyBehind', 'loadJourney', 'journeyApply', 'setJourneyFlow', 'journeyBoxHtml', 'journeyBoardHtml', 'journeyDrawLines', 'journeyToolbarHtml',
   'renderJourney', 'setJourneyActive', 'journeyWhen', 'journeyStepText', 'journeyDetailText', 'journeyActivityHtml', 'openJourneyActivity', 'journeyIncludeDeal', 'journeyWindow', 'journeyStageOptions', 'journeyNameWindow', 'deleteJourneyFlow', 'openJourneyAdd',
   'journeyPreviewHtml', 'openJourneyBox', 'journeyBoxView', 'journeyDropBox', 'journeyDropLine', 'journeyRemoveLine'];
 const F = loadFns('public/js/journey.js', NAMES, {
-  state: { currentLang: 'en', pipelines: [], journeyFlows: [], journeyWebhooks: [], journeyManage: false, journeyLimits: { flows: 20, nodes: 60 }, journeyFlowId: null, journeyFonio: false, journeyDrag: null, journeyDragEnd: 0 },
+  state: { currentLang: 'en', pipelines: [], journeyFlows: [], journeyWebhooks: [], journeyManage: false, journeyLimits: { flows: 20, nodes: 60 }, journeyFlowId: null, journeyFonio: false, journeyDrag: null, journeyDragEnd: 0, journeyPeople: [] },
   extra, expose: ['__state', '__reset', '__fill', '__opt', '__page'],
 });
 
@@ -667,14 +667,14 @@ describe('a workflow\'s name', () => {
 });
 
 describe('adding a step', () => {
-  test('the "+" lists the nine kinds of step, fonio\'s call first, then the wait, the branch and the router; choosing one opens its form', () => {
+  test('the "+" lists the ten kinds of step, fonio\'s call first, then the wait, the branch and the router; choosing one opens its form', () => {
     fill({ manage: true });
     const anchor = { id: 'plus' };
     F.openJourneyAdd(2, anchor);
     const [, at, items] = F.__page().log.find(c => c[0] === 'menu');
     assert.equal(at, anchor);
     assert.equal(items[0].heading, 'Add step');
-    assert.deepEqual(items.slice(1).map(i => [i.label, i.icon]), [['Call (fonio)', 'phone'], ['Email', 'mail'], ['WhatsApp', 'message-circle'], ['SMS', 'message'], ['Task', 'check-square'], ['Move the deal', 'arrow-up-right'], ['Wait', 'clock'], ['If / else', 'help'], ['Router', 'columns']]);
+    assert.deepEqual(items.slice(1).map(i => [i.label, i.icon]), [['Call (fonio)', 'phone'], ['Email', 'mail'], ['WhatsApp', 'message-circle'], ['SMS', 'message'], ['Task', 'check-square'], ['Move the deal', 'arrow-up-right'], ['Assign the deal', 'users'], ['Wait', 'clock'], ['If / else', 'help'], ['Router', 'columns']]);
     items[2].onSelect();
     assert.equal(modals()[0].title, 'New step: Email');
   });
@@ -987,5 +987,67 @@ describe('the look', () => {
   test('an empty toolbar takes no room; a hidden row of a window stays hidden whatever its class', () => {
     assert.match(css, /^#journey-toolbar:empty \{ display: none; \}$/m);
     assert.match(css, /^\[hidden\] \{ display: none !important; \}$/m);
+  });
+});
+
+// The step "Assign the deal" (Part 30, 2026-12-10): the deal goes to whoever its contact is assigned to, or to one
+// person of the team. Like a move it has no title or text of its own: it is named by whom the deal goes to.
+describe('the step "Assign the deal"', () => {
+  const PEOPLE = [{ id: 3, name: 'Lena Vogt' }, { id: 7, name: 'Tom <Hahn>' }];
+  const BY_CONTACT = { id: 5, kind: 'assign', title: '', body: '', wait_minutes: 0, config: { to: 'contact' }, next_id: null };
+  const TO_TOM = { ...BY_CONTACT, id: 6, config: { to: 'member', user_id: 7 } };
+  const flowWith = (...nodes) => [{ ...FLOW, nodes: [...FLOW.nodes, ...nodes] }, OTHER];
+  const ready = (more = {}) => { fill({ manage: true, ...more }); F.__set('journeyPeople', PEOPLE); };
+  test('its box says whom the deal goes to: the contact\'s assignee, a person by name, or that the person is gone', () => {
+    ready();
+    assert.equal(F.journeyAssignTitle(BY_CONTACT), 'Give the deal to the contact\'s assignee');
+    assert.equal(F.journeyAssignTitle(TO_TOM), 'Assign the deal to Tom <Hahn>');
+    assert.equal(F.journeyAssignTitle({ ...TO_TOM, config: { to: 'member', user_id: 99 } }), 'Assign the deal to a person who is no longer in the team');
+    assert.equal(F.journeyAssignTitle({ kind: 'assign' }), 'Give the deal to the contact\'s assignee');
+    assert.match(F.journeyBoxHtml(TO_TOM), /<b>Assign the deal<\/b><span>[^<]*<\/span><\/span>\s*<span class="jr-title">Assign the deal to Tom &lt;Hahn&gt;<\/span>/, 'a name is text on the board');
+    assert.match(F.journeyBoxHtml(BY_CONTACT), /data-kind="assign"/);
+    ready({ lang: 'de' });
+    assert.equal(F.journeyAssignTitle(BY_CONTACT), 'Deal an die für den Kontakt zuständige Person geben');
+    assert.equal(F.journeyAssignTitle(TO_TOM), 'Deal zuweisen an Tom <Hahn>');
+  });
+  test('a new one asks who gets the deal — the contact\'s assignee first, then the team — instead of a title and a text', async () => {
+    ready({ answers: { 'post /api/journey/flows/10/nodes': { flow: FLOW } } });
+    F.openJourneyBox(null, { kind: 'assign', afterId: 4 });
+    const [m] = modals();
+    assert.equal(m.title, 'New step: Assign the deal');
+    assert.match(m.body, /<label class="label" for="jr-abc1234-who">Who gets the deal<\/label>\s*<select class="select" id="jr-abc1234-who" autofocus><option value="contact" selected>Whoever the contact is assigned to<\/option><option value="3">Lena Vogt<\/option><option value="7">Tom &lt;Hahn&gt;<\/option><\/select>/);
+    assert.match(m.body, /If the contact is assigned to nobody, the deal becomes unassigned too\./);
+    assert.doesNotMatch(m.body, /jr-abc1234-title"|jr-abc1234-text"|jr-abc1234-stage"/);
+    F.__fill({ n: '0', unit: 'min', who: 'contact' });
+    await press('click [data-jr-save]');
+    assert.deepEqual(F.__page().log.find(c => c[0] === 'post')[2], { title: '', body: '', wait_minutes: 0, config: { to: 'contact' }, kind: 'assign', after_id: 4 });
+  });
+  test('a person chosen: saved as that member, by their id', async () => {
+    ready({ answers: { 'post /api/journey/flows/10/nodes': { flow: FLOW } } });
+    F.openJourneyBox(null, { kind: 'assign', afterId: 4 });
+    F.__fill({ n: '2', unit: 'hours', who: '7' });
+    await press('click [data-jr-save]');
+    assert.deepEqual(F.__page().log.find(c => c[0] === 'post')[2], { title: '', body: '', wait_minutes: 120, config: { to: 'member', user_id: 7 }, kind: 'assign', after_id: 4 });
+  });
+  test('opened again, the saved choice is the chosen line', () => {
+    ready({ flows: flowWith(BY_CONTACT, TO_TOM) });
+    F.openJourneyBox(6);
+    assert.equal(modals()[0].title, 'Edit step: Assign the deal');
+    assert.match(modals()[0].body, /<option value="contact">Whoever the contact is assigned to<\/option><option value="3">Lena Vogt<\/option><option value="7" selected>Tom &lt;Hahn&gt;<\/option>/);
+    F.openJourneyBox(5);
+    assert.match(modals()[1].body, /<option value="contact" selected>/);
+  });
+  test('the saved person is no longer in the team: nothing is chosen for them, and it cannot be saved so', async () => {
+    ready({ flows: flowWith({ ...TO_TOM, config: { to: 'member', user_id: 99 } }) });
+    F.openJourneyBox(6);
+    assert.match(modals()[0].body, /<option value="" selected>— choose —<\/option><option value="contact">/);
+    F.__fill({ n: '0', unit: 'min', who: '' });
+    await press('click [data-jr-save]');
+    assert.equal(F.__page().fields.err.textContent, 'Choose who gets the deal.');
+    assert.equal(F.__page().log.some(c => c[0] === 'put'), false);
+  });
+  test('the server refusing the person is said in the window\'s words', () => {
+    ready();
+    assert.equal(F.journeyErrorText({ error: 'A person in the list is not one of this workspace', code: 'user' }), 'Choose people of this workspace.');
   });
 });

@@ -95,8 +95,8 @@
                  journeyStepText, journeyDetailText, journeyWhen
    ═══════════════════════════════════════════════════════════════════════════ */
 
-const JOURNEY_ACTIONS = ['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'wait', 'branch', 'router'];   // the route's ACTIONS, in the order of the "Add step" list
-const JOURNEY_ICONS = { start: 'flag', call: 'phone', email: 'mail', whatsapp: 'message-circle', sms: 'message', task: 'check-square', move: 'arrow-up-right', wait: 'clock', branch: 'help', router: 'columns' };
+const JOURNEY_ACTIONS = ['call', 'email', 'whatsapp', 'sms', 'task', 'move', 'assign', 'wait', 'branch', 'router'];   // the route's ACTIONS, in the order of the "Add step" list
+const JOURNEY_ICONS = { start: 'flag', call: 'phone', email: 'mail', whatsapp: 'message-circle', sms: 'message', task: 'check-square', move: 'arrow-up-right', assign: 'users', wait: 'clock', branch: 'help', router: 'columns' };
 const JOURNEY_WAIT_DAYS = { 1: 'fonio_day_1', 2: 'fonio_day_2', 3: 'fonio_day_3', 4: 'fonio_day_4', 5: 'fonio_day_5', 6: 'fonio_day_6', 7: 'fonio_day_7' };   // the weekdays a Wait box can wait for
 const JOURNEY_UNITS = { min: 1, hours: 60, days: 1440 };   // a unit of the wait, in minutes
 const JOURNEY_MAX_NAME = 80, JOURNEY_MAX_TITLE = 120, JOURNEY_MAX_TEXT = 20000, JOURNEY_MAX_WAIT = 365 * 24 * 60;   // the route's limits (routes/journey.js)
@@ -109,7 +109,7 @@ const JOURNEY_ERRORS = { forbidden: 'jr_err_forbidden', name: 'jr_err_name', lim
   rejected: 'jm_err_rejected', unreachable: 'jm_err_unreachable', paused: 'jm_err_paused', not_found: 'jr_err_gone', history: 'jh_err_query' };
 // What a step's entry in the activity says about why: the engine's short words as sentences (anything else is shown as it is).
 const JOURNEY_DETAILS = { no_sender: 'jr_d_no_sender', no_email: 'jr_d_no_email', opted_out: 'jr_d_opted_out', fonio_off: 'jr_d_fonio_off', gone: 'jr_d_gone', unreachable: 'jr_d_unreachable',
-  stage_gone: 'jr_d_stage_gone', already_there: 'jr_d_already_there', interrupted: 'jr_d_interrupted', error: 'jr_d_error', scheduled: 'jr_d_scheduled', assigned: 'jr_d_assigned', unassigned: 'jr_d_unassigned',
+  stage_gone: 'jr_d_stage_gone', already_there: 'jr_d_already_there', member_gone: 'jr_d_member_gone', same_assignee: 'jr_d_same_assignee', deal_unassigned: 'jr_d_deal_unassigned', interrupted: 'jr_d_interrupted', error: 'jr_d_error', scheduled: 'jr_d_scheduled', assigned: 'jr_d_assigned', unassigned: 'jr_d_unassigned',
   waited: 'jr_d_waited', yes: 'jr_d_yes', no: 'jr_d_no',
   // a router (Part 26): no route fitted, and a route that was left out because the deal was at too many places at once
   else: 'jr_d_else', paths_limit: 'jr_d_paths_limit',
@@ -193,6 +193,14 @@ function journeyPipelines() {
 }
 function journeyFlow() { return journeyFlows.find(f => f.id === journeyFlowId) || null; }
 // A stage by its name — with its pipeline's when the workspace has more than one — or null when it is gone.
+// What an "Assign the deal" box says: to whoever the contact is assigned to, or to one person by name (the people are
+// the workspace's own, read with the page: journey-branch.js journeyPeople).
+function journeyAssignTitle(node) {
+  const c = (node && node.config) || {};
+  if (c.to !== 'member') return t('jr_assign_contact');
+  const person = journeyPeople.find(p => Number(p.id) === Number(c.user_id));
+  return tf('jr_assign_to', { who: person ? person.name : t('jr_person_gone') });
+}
 function journeyStageName(stageId) {
   const list = journeyPipelines();
   for (const p of list) {
@@ -336,7 +344,7 @@ function journeyBoxHtml(node) {
   const pause = node.kind === 'wait' ? journeyWaitLines(node) : null;   // a Wait box says its time, and has no "after …" of its own
   const asks = node.kind === 'branch' ? journeyBranchLines(node) : node.kind === 'router' ? journeyRouterLines(node) : null;   // a branch box says its question (journey-branch.js), a router its routes (journey-router.js)
   const raw = String(node.body || ''), flat = pause ? pause.text : asks ? asks.text : (node.kind === 'email' ? raw.replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ') : raw).replace(/\s+/g, ' ').trim();
-  const title = pause ? pause.title : asks ? asks.title : node.kind === 'move' ? tf('jr_move_to', { stage: journeyStageName(node.config && node.config.stage_id) || t('jr_stage_gone') }) : node.title;
+  const title = pause ? pause.title : asks ? asks.title : node.kind === 'move' ? tf('jr_move_to', { stage: journeyStageName(node.config && node.config.stage_id) || t('jr_stage_gone') }) : node.kind === 'assign' ? journeyAssignTitle(node) : node.title;
   const mailOn = typeof journeyMail !== 'undefined' && !!journeyMail && !!journeyMail.connection;
   const warn = node.kind === 'call' && !journeyFonio ? t('jr_warn_fonio') : node.kind === 'email' && !mailOn ? t('jr_warn_mail') : '';
   return `<button type="button" class="jr-box" data-box="${Number(node.id)}" data-kind="${esc(node.kind)}">${head}
@@ -598,9 +606,11 @@ function openJourneyBox(id, fresh) {
   if ((node ? node.kind : fresh.kind) === 'branch') return openJourneyBranch(node, fresh);   // its question and its window: journey-branch.js
   if ((node ? node.kind : fresh.kind) === 'router') return openJourneyRouter(node, fresh);   // its routes: journey-router.js
 
-  const kind = node ? node.kind : fresh.kind, move = kind === 'move', email = kind === 'email', wait = journeyWaitParts(node ? node.wait_minutes : 0);
+  const kind = node ? node.kind : fresh.kind, move = kind === 'move', assign = kind === 'assign', bare = move || assign, email = kind === 'email', wait = journeyWaitParts(node ? node.wait_minutes : 0);
   const start = { n: String(wait.n), unit: wait.unit, title: node ? node.title : kind === 'call' ? t('jr_call_default') : '', text: node ? String(node.body || '') : '',
-    stage: move ? String((node && node.config && node.config.stage_id) || '') : '' };
+    stage: move ? String((node && node.config && node.config.stage_id) || '') : '',
+    // who gets the deal: 'contact' (a new step starts with it), a person's id, or '' when the saved person is no longer in the team
+    who: !assign ? '' : !node || (node.config && node.config.to) !== 'member' ? 'contact' : journeyPeople.some(p => Number(p.id) === Number(node.config.user_id)) ? String(node.config.user_id) : '' };
   // an email's small "no more emails" line at the end: always there while the text has no link of its own; with
   // one, only when the step was saved so (the server's own rule: utils/journey-run.js emailParts)
   if (email) start.footer = !journeyVarHas(start.text, 'unsubscribe') || !!(node && node.config && node.config.footer === true);
@@ -620,7 +630,7 @@ function openJourneyBox(id, fresh) {
     ${node ? `<div class="jr-test"><button type="button" class="btn btn-secondary btn-sm" data-jr-test>${icon('send')}<span>${esc(t('jr_test'))}</span></button><span class="help">${esc(t('jr_test_saved_hint'))}</span></div>
       <p class="jr-test-note" id="${fid}-note" role="status" hidden></p>` : ''}`);
   const w = journeyWindow({ title: `${t(node ? 'jr_title_edit' : 'jr_title_add')}: ${t('jr_kind_' + kind)}`, size: email ? 'xl' : 'lg', start, remove: node ? async (fail, done) => {
-      const ok = await ui.confirm({ title: t('jr_delete_q'), message: tf('jr_delete_msg', { title: move ? t('jr_kind_move') : node.title }), confirmLabel: t('btn_delete'), danger: true });
+      const ok = await ui.confirm({ title: t('jr_delete_q'), message: tf('jr_delete_msg', { title: bare ? t('jr_kind_' + kind) : node.title }), confirmLabel: t('btn_delete'), danger: true });
       if (!ok) return;
       const res = await journeySend(() => api.del(`/api/journey/nodes/${node.id}`));
       if (res && res.error && res.code === 'not_found') { done({}, 'jr_deleted'); return loadJourney(); }   // deleted by a colleague meanwhile: deleted all the same, read again
@@ -632,18 +642,23 @@ function openJourneyBox(id, fresh) {
           <p class="help">${esc(t('jr_f_wait_hint'))}</p></div>
         ${move ? `<div class="field"><label class="label" for="${fid}-stage">${esc(t('jr_f_stage'))}</label>
           <select class="select" id="${fid}-stage" autofocus><option value="">${esc(t('jr_opt_choose'))}</option>${journeyStageOptions(start.stage)}</select></div>`
+        : assign ? `<div class="field"><label class="label" for="${fid}-who">${esc(t('jr_f_who'))}</label>
+          <select class="select" id="${fid}-who" autofocus>${start.who ? '' : journeyOption('', t('jr_opt_choose'), start.who)}${journeyOption('contact', t('jr_opt_who_contact'), start.who)}${journeyPeople.map(p => journeyOption(p.id, p.name, start.who)).join('')}</select>
+          <p class="help">${esc(t('jr_who_hint'))}</p></div>`
         : `<div class="field"><label class="label" for="${fid}-title">${esc(t(email ? 'jr_f_subject' : 'jr_f_title'))}</label>
           <input class="input" id="${fid}-title" maxlength="${JOURNEY_MAX_TITLE}" autocomplete="off" value="${esc(start.title)}" autofocus></div>
         <div class="field"><label class="label" for="${fid}-text">${esc(t(email ? 'jr_f_text_email' : kind === 'call' ? 'jr_f_text_call' : 'jr_f_text'))}</label>
           <textarea class="textarea${email ? ' jr-code' : ''}" id="${fid}-text" rows="${email ? 12 : 8}" maxlength="${JOURNEY_MAX_TEXT}" spellcheck="${email ? 'false' : 'true'}">\n${esc(start.text)}</textarea></div>`}${extras(fid)}${hint}`,   // the line break after the tag is the one a browser drops: the text's own first line stays
-    read: el => ({ n: el('n').value.trim(), unit: el('unit').value, title: move ? '' : el('title').value.trim(), text: move ? '' : el('text').value, stage: move ? el('stage').value : '',
+    read: el => ({ n: el('n').value.trim(), unit: el('unit').value, title: bare ? '' : el('title').value.trim(), text: bare ? '' : el('text').value, stage: move ? el('stage').value : '', who: assign ? el('who').value : '',
       ...(email ? { footer: !!el('footer').checked } : {}) }),
     save: async (now, fail, done) => {
       const minutes = journeyWaitMinutes(now.n, now.unit);
       if (minutes === null) return fail(t('jr_err_wait'), 'n');
       if (move && !now.stage) return fail(t('jr_err_stage'), 'stage');
-      if (!move && !now.title) return fail(t('jr_err_title'), 'title');
-      const body = { title: now.title, body: now.text, wait_minutes: minutes, config: move ? { stage_id: Number(now.stage) } : email ? { footer: now.footer } : {} };
+      if (assign && !now.who) return fail(t('jr_err_who'), 'who');
+      if (!bare && !now.title) return fail(t('jr_err_title'), 'title');
+      const body = { title: now.title, body: now.text, wait_minutes: minutes,
+        config: move ? { stage_id: Number(now.stage) } : assign ? (now.who === 'contact' ? { to: 'contact' } : { to: 'member', user_id: Number(now.who) }) : email ? { footer: now.footer } : {} };
       const res = await journeySend(() => (node ? api.put(`/api/journey/nodes/${node.id}`, body) : api.post(`/api/journey/flows/${flow.id}/nodes`, { ...body, kind, ...journeyBehind(fresh) })));
       if (done(res, 'jr_saved')) journeyApply(res.flow);
     } });
@@ -721,7 +736,7 @@ function journeyBoxView(node, why = 'jr_err_forbidden') {
   const startBox = node.kind === 'start', lines = startBox ? journeyStartLines(node) : [], pause = node.kind === 'wait' ? journeyWaitLines(node) : node.kind === 'branch' ? journeyBranchLines(node) : null;   // a box that says itself in two lines
   if (node.kind === 'router') return journeyRouterView(node, why);   // a router says its routes one by one (journey-router.js)
   const timed = !startBox && node.kind !== 'wait';   // a Wait box is its own time
-  const title = startBox ? lines[0] : pause ? pause.title : node.kind === 'move' ? tf('jr_move_to', { stage: journeyStageName(node.config && node.config.stage_id) || t('jr_stage_gone') }) : node.title;
+  const title = startBox ? lines[0] : pause ? pause.title : node.kind === 'move' ? tf('jr_move_to', { stage: journeyStageName(node.config && node.config.stage_id) || t('jr_stage_gone') }) : node.kind === 'assign' ? journeyAssignTitle(node) : node.title;
   return ui.modal({ title: t('jr_title_view'), size: 'md',
     body: `<div class="jr-view" data-kind="${esc(node.kind)}">
         <p class="jr-meta"><b>${esc(t('jr_kind_' + node.kind))}</b>${timed ? `<span>${esc(journeyWaitText(node.wait_minutes))}</span>` : ''}</p>
