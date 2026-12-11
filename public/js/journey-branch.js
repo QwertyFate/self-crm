@@ -63,12 +63,12 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 
 // The questions, in the order of the list, each with its sentence in the list and its short line on the box.
-const JOURNEY_TESTS = ['stage', 'meeting', 'answered', 'opt_out', 'has_email', 'has_phone', 'assigned', 'urgency', 'field', 'contact_field', 'deal_owner', 'contact_owner', 'deal_age', 'contact_age'];
+const JOURNEY_TESTS = ['stage', 'meeting', 'answered', 'opt_out', 'has_email', 'has_phone', 'assigned', 'urgency', 'field', 'contact_field', 'deal_owner', 'contact_owner', 'deal_age', 'contact_age', 'hubspot'];
 const JOURNEY_TEST_KEYS = { stage: 'jb_q_stage', meeting: 'jb_q_meeting', answered: 'jb_q_answered', opt_out: 'jb_q_opt_out', has_email: 'jb_q_has_email', has_phone: 'jb_q_has_phone',
   assigned: 'jb_q_assigned', urgency: 'jb_q_urgency', field: 'jb_q_field', contact_field: 'jb_q_contact_field', deal_owner: 'jb_q_deal_owner', contact_owner: 'jb_q_contact_owner',
-  deal_age: 'jb_q_deal_age', contact_age: 'jb_q_contact_age' };
+  deal_age: 'jb_q_deal_age', contact_age: 'jb_q_contact_age', hubspot: 'jb_q_hubspot' };
 // The list of questions, under its headings (Part 27): every question of JOURNEY_TESTS once, in the order it is shown.
-const JOURNEY_TEST_GROUPS = [['jb_g_deal', ['stage', 'assigned', 'deal_owner', 'urgency', 'field', 'deal_age']],
+const JOURNEY_TEST_GROUPS = [['jb_g_deal', ['stage', 'assigned', 'deal_owner', 'urgency', 'field', 'deal_age', 'hubspot']],
   ['jb_g_contact', ['has_email', 'has_phone', 'contact_field', 'contact_owner', 'contact_age', 'opt_out']],
   ['jb_g_since', ['meeting', 'answered']]];
 const JOURNEY_TEST_LINES = { meeting: 'jb_l_meeting', answered: 'jb_l_answered', opt_out: 'jb_l_opt_out', has_email: 'jb_l_has_email', has_phone: 'jb_l_has_phone', assigned: 'jb_l_assigned' };
@@ -167,6 +167,13 @@ function journeyBranchText(config) {
   const c = config || {};
   if (c.test === 'stage') return tf('jb_l_stage', { stages: (Array.isArray(c.stage_ids) ? c.stage_ids : []).map(id => journeyStageName(id) || t('jr_stage_gone')).join(', ') });
   if (c.test === 'urgency') return tf('jb_l_urgency', { level: JOURNEY_URGENCY_KEYS[c.min_urgency] ? t(JOURNEY_URGENCY_KEYS[c.min_urgency]) : String(c.min_urgency ?? '') });
+  // from HubSpot (HUBSPOT_CHANGES Part 4): through any HubSpot account of the workspace, or through one — said by the name it has there;
+  // and (Part 5) of one HubSpot pipeline of it, said as "Sales → Vertrieb"
+  if (c.test === 'hubspot') {
+    if (c.connection_id === undefined || c.connection_id === null) return t('jb_l_hubspot');
+    const name = journeyHubspotName(c.connection_id) || t('jt_l_hubspot_gone');
+    return c.hs_pipeline ? tf('jb_l_hubspot_pipe', { name, pipe: journeyHubspotPipeName(c.connection_id, c.hs_pipeline) || t('jt_l_hspipe_gone') }) : tf('jb_l_hubspot_of', { name });
+  }
   if (JOURNEY_OWNER_TESTS.includes(c.test)) {
     if (!Object.hasOwn(JOURNEY_OWNER_LINES, c.op)) return t('jb_l_unknown');
     const names = (Array.isArray(c.user_ids) ? c.user_ids : []).map(id => { const p = journeyPeople.find(m => Number(m.id) === Number(id)); return p ? p.name : t('jb_user_gone'); }).join(', ');
@@ -208,6 +215,8 @@ function journeyBranchConfig(now) {
     if (!Object.hasOwn(JOURNEY_URGENCY_KEYS, now.urgency)) return { error: 'jb_err_urgency', part: 'urgency' };
     config.min_urgency = Number(now.urgency);
   }
+  if (now.test === 'hubspot' && now.hubspot) config.connection_id = Number(now.hubspot);   // none chosen: any HubSpot account
+  if (now.test === 'hubspot' && now.hubspot && now.hspipe) config.hs_pipeline = now.hspipe;   // only with an account; none chosen: any pipeline of it
   if (JOURNEY_OWNER_TESTS.includes(now.test)) {
     if (!Object.hasOwn(JOURNEY_OWNER_OPS, now.who)) return { error: 'jb_err_who', part: 'who' };
     config.op = now.who;
@@ -262,7 +271,9 @@ function openJourneyBranch(node, fresh, pick = null) {
     op: (JOURNEY_FIELD_TESTS.includes(c.test) && journeyBranchOp(c)) || 'any', value: String(c.value || ''),   // "op" is also how the people and the creation are asked: not this list's
     who: asksOwner && Object.hasOwn(JOURNEY_OWNER_OPS, c.op) ? c.op : 'is',
     people: asksOwner && Array.isArray(c.user_ids) ? c.user_ids.map(Number).filter(id => journeyPeople.some(p => Number(p.id) === id)).sort((a, b) => a - b) : [],
-    age: asksAge && Object.hasOwn(JOURNEY_AGE_OPS, c.op) ? c.op : 'older', span: String(span.n), spanunit: span.unit, day: asksAge ? journeyBranchDay(c.date) : '' };
+    age: asksAge && Object.hasOwn(JOURNEY_AGE_OPS, c.op) ? c.op : 'older', span: String(span.n), spanunit: span.unit, day: asksAge ? journeyBranchDay(c.date) : '',
+    hubspot: c.test === 'hubspot' && Number.isInteger(c.connection_id) && c.connection_id > 0 ? String(c.connection_id) : '',   // an account that is gone stays chosen, said to be gone (journeyHubspotOptions)
+    hspipe: c.test === 'hubspot' && Number.isInteger(c.connection_id) && c.connection_id > 0 && typeof c.hs_pipeline === 'string' && JOURNEY_HS_PIPELINE.test(c.hs_pipeline) ? c.hs_pipeline : '' };   // likewise a pipeline
   const w = journeyWindow({ title: pick ? pick.title : `${t(node ? 'jr_title_edit' : 'jr_title_add')}: ${t('jr_kind_branch')}`, size: 'lg', start, remove: node ? async (fail, done) => {
       const ok = await ui.confirm({ title: t('jr_delete_q'), message: tf('jr_delete_msg', { title: journeyBranchLines(node).title }), confirmLabel: t('btn_delete'), danger: true });
       if (!ok) return;
@@ -305,6 +316,10 @@ function openJourneyBranch(node, fresh, pick = null) {
           <p class="help">${esc(t('jb_span_hint'))}</p></div>
         <div class="field" id="${fid}-w-day"><label class="label" for="${fid}-day">${esc(t('jb_f_day'))}</label>
           <input class="input" id="${fid}-day" type="date" value="${esc(start.day)}"><p class="help">${esc(t('jb_day_hint'))}</p></div>
+        <div class="field" id="${fid}-w-hubspot"><label class="label" for="${fid}-hubspot">${esc(t('jb_f_hubspot'))}</label>
+          <select class="select" id="${fid}-hubspot">${journeyHubspotOptions(start.hubspot, 'jt_opt_hubspot_any')}</select><p class="help">${esc(t('jb_hubspot_hint'))}</p></div>
+        <div class="field" id="${fid}-w-hspipe"><label class="label" for="${fid}-hspipe">${esc(t('jt_f_hspipe'))}</label>
+          <select class="select" id="${fid}-hspipe">${journeyHubspotPipeOptions(start.hubspot, start.hspipe)}</select><p class="help">${esc(t('jt_hspipe_hint'))}</p></div>
         <div class="field" id="${fid}-w-name"><label class="label" for="${fid}-name">${esc(t('jb_f_name'))}</label>
           <input class="input" id="${fid}-name" maxlength="${JOURNEY_MAX_TITLE}" autocomplete="off" value="${esc(start.name)}"></div>
         <p class="help" id="${fid}-w-hint">${esc(t('jb_hint'))}</p>`,
@@ -314,7 +329,7 @@ function openJourneyBranch(node, fresh, pick = null) {
       urgency: el('urgency').value, field: el('field').value, cfield: el('cfield').value, op: el('op').value, value: el('value').value.trim(),
       who: el('who').value,
       people: JOURNEY_OWNER_TESTS.includes(el('test').value) ? [...root.querySelectorAll('[data-jb-user]')].filter(b => b.checked).map(b => Number(b.value)).sort((a, b) => a - b) : start.people,
-      age: el('age').value, span: el('span').value.trim(), spanunit: el('spanunit').value, day: el('day').value }),
+      age: el('age').value, span: el('span').value.trim(), spanunit: el('spanunit').value, day: el('day').value, hubspot: el('hubspot').value, hspipe: el('hspipe').value }),
     save: async (now, fail, done) => {
       const minutes = journeyWaitMinutes(now.n, now.unit);
       if (minutes === null) return fail(t('jr_err_wait'), 'n');
@@ -327,6 +342,7 @@ function openJourneyBranch(node, fresh, pick = null) {
     } });
   // only what the chosen question needs is shown: a field question its own list of fields and the comparison, and the
   // value only for a comparison that has one. A dropdown field offers its options as suggestions for the value.
+  let pipesFor = start.hubspot;   // the account whose pipelines the pipeline list holds
   const sync = () => {
     w.el('w-wait').hidden = !!pick; w.el('w-name').hidden = !!pick; w.el('w-hint').hidden = !!pick;   // a route's condition has no wait, no name and no two lines of its own
     const test = w.el('test').value, asksField = JOURNEY_FIELD_TESTS.includes(test), ofContact = test === 'contact_field';
@@ -338,6 +354,11 @@ function openJourneyBranch(node, fresh, pick = null) {
     const owner = JOURNEY_OWNER_TESTS.includes(test), aged = JOURNEY_AGE_TESTS.includes(test), byDay = ['before', 'after'].includes(w.el('age').value);
     w.el('w-who').hidden = !owner; w.el('w-people').hidden = !owner || w.el('who').value === 'nobody';
     w.el('w-age').hidden = !aged; w.el('w-span').hidden = !aged || byDay; w.el('w-day').hidden = !aged || !byDay;
+    w.el('w-hubspot').hidden = test !== 'hubspot';
+    // a HubSpot pipeline belongs to an account: its list is that account's, shown only once one is chosen (Part 5)
+    const account = w.el('hubspot').value;
+    if (account !== pipesFor) { pipesFor = account; w.el('hspipe').innerHTML = journeyHubspotPipeOptions(account, ''); w.el('hspipe').value = ''; }
+    w.el('w-hspipe').hidden = test !== 'hubspot' || !account;
   };
   on(w.m.el, 'change', 'select', sync);
   sync();

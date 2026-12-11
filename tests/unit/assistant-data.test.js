@@ -116,7 +116,7 @@ describe('which columns: secrets never leave the server', () => {
   test('the other tables: what is kept back exists, and is exactly this', () => {
     assert.deepEqual(data.WITHHELD, {
       users: ['password_hash'], workspaces: ['miro_url'], contacts: ['drive_ordner_id'], activities: ['calcom_uid', 'calendly_uri', 'calendly_event_uri'],
-      task_attachments: ['file_url'], notetaker_recordings: ['callback_token', 'meeting_url'], engine_deliveries: ['url'],
+      task_attachments: ['file_url'], hubspot_notes: ['body_hash'], notetaker_recordings: ['callback_token', 'meeting_url'], engine_deliveries: ['url'],
     });
     for (const [t, cols] of Object.entries(data.WITHHELD)) { assert.ok(READABLE.includes(t), t); assert.deepEqual(cols.filter(c => !SCHEMA[t].includes(c)), [], `${t}: a misspelt name protects nothing`); }
   });
@@ -384,7 +384,7 @@ describe('what cannot be reached: a kept-back column, a table that is not readab
     assert.deepEqual((await data.run(pool, 'read_table', { workspace_id: 7, table: 'workspace_fonio' })).data.rows, [{ id: 1, active: true }]);
   });
   test('a table that is not readable, the database\'s own tables, and anything that is not exactly a table\'s name: refused, the table never asked', async () => {
-    const said = 'There is no table "X" to read. workspace_tables lists the tables of a workspace. Not readable at all: invite_codes, password_resets, idempotency_keys, email_accounts, workspace_imports, master_access_log, platform_invites, platform_settings, assistant_chats, assistant_proposals, stages.';
+    const said = 'There is no table "X" to read. workspace_tables lists the tables of a workspace. Not readable at all: invite_codes, password_resets, idempotency_keys, email_accounts, workspace_hubspot, workspace_imports, master_access_log, platform_invites, platform_settings, assistant_chats, assistant_proposals, stages.';
     for (const t of ['invite_codes', 'password_resets', 'platform_settings', 'assistant_chats', 'session', 'pg_shadow', 'information_schema.columns', 'contacts; DROP TABLE deals', 'contacts ', 'CONTACTS', 'public.contacts', '"contacts"', 'contacts t', '', 5, null, ['contacts'], { name: 'contacts' }]) {
       for (const name of ['read_table', 'count_table']) {
         state.asked = [];

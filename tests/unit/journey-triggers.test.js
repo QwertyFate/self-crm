@@ -20,8 +20,8 @@ const ok = (raw, opts) => { const out = T.checkStart(raw, opts); assert.equal(ou
 const bad = (raw, code = 'start') => assert.deepEqual(T.checkStart(raw), { code }, JSON.stringify(raw));
 
 describe('the starts there are', () => {
-  test('30 of them, each in one of the seven categories', () => {
-    assert.equal(Object.keys(T.TRIGGERS).length, 30);
+  test('33 of them, each in one of the seven categories', () => {
+    assert.equal(Object.keys(T.TRIGGERS).length, 33);
     assert.deepEqual(T.CATEGORIES, ['deals', 'contacts', 'calls', 'meetings', 'tasks', 'time', 'other']);
     for (const [key, t] of Object.entries(T.TRIGGERS)) { assert.ok(T.CATEGORIES.includes(t.cat), key); assert.ok(Array.isArray(t.uses), key); }
     for (const cat of T.CATEGORIES) assert.ok(Object.values(T.TRIGGERS).some(t => t.cat === cat), `${cat} is not empty`);
@@ -34,7 +34,7 @@ describe('the starts there are', () => {
   test('every start has a way to find its deals, and every setting a start uses is one the check knows', () => {
     const found = code.slice(code.indexOf('const FIND = {'), code.indexOf('// The deals a workflow\'s start takes in now'));
     for (const key of Object.keys(T.TRIGGERS)) assert.ok(new RegExp(`^  ${key}:`, 'm').test(found) || T.watches(key), `${key} is found by a statement or by watching`);
-    const known = ['webhook_ids', 'stage_id', 'min_urgency', 'field_key', 'value', 'doc_type', 'result', 'hours', 'days', 'offset_days', 'at', 'weekdays', 'flow_id'];
+    const known = ['webhook_ids', 'stage_id', 'min_urgency', 'field_key', 'value', 'doc_type', 'result', 'hours', 'days', 'offset_days', 'at', 'weekdays', 'flow_id', 'connection_id', 'how', 'hs_pipeline'];
     for (const [key, t] of Object.entries(T.TRIGGERS)) for (const f of t.uses) { assert.ok(known.includes(f), `${key}: ${f}`); assert.ok(code.includes(`has('${f}')`), `checkStart reads ${f}`); }
   });
 });
@@ -284,7 +284,7 @@ describe('finding deals', () => {
   });
   test('every statement is asked with the workflow\'s workspace first; a start limited to a pipeline passes it on', async () => {
     const now = new Date('2026-11-20T12:00:00Z');   // the day after the switch-on: a time of day has come once since
-    const starts = { lead: {}, deal_manual: {}, deal_import: {}, deal_new: {}, stage: { stage_id: 31 }, stage_left: { stage_id: 31 }, assigned: {}, urgency: {}, deal_field: { field_key: 'f' }, contact_field: { field_key: 'f' }, contact_assigned: {},
+    const starts = { lead: {}, deal_manual: {}, deal_import: {}, deal_new: {}, stage: { stage_id: 31 }, stage_left: { stage_id: 31 }, assigned: {}, urgency: {}, deal_field: { field_key: 'f' }, hubspot_deal: {}, hubspot_stage: {}, hubspot_note: {}, contact_field: { field_key: 'f' }, contact_assigned: {},
       document: {}, call_result: { result: 'interested' }, call_inbound: {}, meeting_booked: {}, meeting_moved: {}, meeting_cancelled: {}, meeting_before: { hours: 24 }, meeting_after: { hours: 2 }, notetaker: {},
       task_done: {}, task_overdue: {}, stage_days: { stage_id: 31, days: 3 }, quiet_days: { days: 5 }, date_field: { field_key: 'f', offset_days: 0, at: '00:00', tz: 'Europe/Berlin' },
       schedule: { stage_id: 31, weekdays: [1, 2, 3, 4, 5, 6, 7], at: '00:00', tz: 'Europe/Berlin' }, opt_out: {}, onboarding_done: {}, flow_done: { flow_id: 2 } };
@@ -578,5 +578,173 @@ describe('a contact field as the start: also what every contact has', () => {
     assert.equal(T.fires('contact_field', 'a@b.de', 'c@d.de', { base: 'email' }), true);
     assert.equal(T.fires('contact_field', 'Alt GmbH', ' becker bau ', { base: 'company', value: 'Becker Bau' }), true);
     assert.equal(T.fires('contact_field', 'Becker Bau', 'Neu AG', { base: 'company', value: 'Becker Bau' }), false);
+  });
+});
+
+// "A deal arrives from HubSpot" (HUBSPOT_CHANGES Part 4): the deals the HubSpot sync CREATED here (hubspot_deals.made)
+// since the workflow was switched on — of any HubSpot account of the workspace, or of the one the start names.
+describe('a deal arrives from HubSpot: which account', () => {
+  const rec = answers => { const calls = []; return { calls, query: async (sql, p) => { const t = String(sql).replace(/\s+/g, ' ').trim(); calls.push({ sql: t, params: p }); return answers ? answers(t, p) : { rows: [], rowCount: 0 }; } }; };
+  const ON = new Date('2026-11-19T08:00:00Z');
+  const flow = (more = {}) => ({ id: 1, workspace_id: 7, activated_at: ON, config: { trigger: 'hubspot_deal', ...BASE, ...more } });
+  test('a start of the deals; its one setting, the account, may be left out', () => {
+    assert.deepEqual(T.TRIGGERS.hubspot_deal, { cat: 'deals', uses: ['connection_id', 'how', 'hs_pipeline'] });   // how and hs_pipeline: Part 5, below
+    assert.deepEqual(ok({ trigger: 'hubspot_deal' }), { trigger: 'hubspot_deal', ...BASE });
+    assert.deepEqual(ok({ trigger: 'hubspot_deal', connection_id: null }), { trigger: 'hubspot_deal', ...BASE });
+    assert.deepEqual(ok({ trigger: 'hubspot_deal', connection_id: 4, stage_id: 31, field_key: 'x' }), { trigger: 'hubspot_deal', ...BASE, connection_id: 4 }, 'and nothing of another start rides along');
+    assert.equal(T.watches('hubspot_deal'), false, 'found by its rows, not by watching');
+  });
+  test('an account that is no id is refused', () => {
+    for (const connection_id of ['4', 0, -1, 1.5, [4], {}, true, '4; DROP TABLE deals']) bad({ trigger: 'hubspot_deal', connection_id }, 'start');
+  });
+  test('only this start has an account: another start does not keep one', () => {
+    assert.deepEqual(ok({ trigger: 'deal_new', connection_id: 4 }), { trigger: 'deal_new', ...BASE });
+    assert.deepEqual(ok({ trigger: 'deal_new', connection_id: 'x' }), { trigger: 'deal_new', ...BASE }, 'nor is it looked at');
+  });
+  test('the account must be one of this workspace\'s HubSpot connections; "any" names nothing to look up', async () => {
+    const own = rec((t, p) => ({ rows: t === 'SELECT pipeline_map FROM workspace_hubspot WHERE workspace_id = $1 AND id = $2' && p[0] === 7 && p[1] === 4 ? [{ pipeline_map: {} }] : [] }));
+    assert.equal(await T.foreignRefs(own, 7, 1, { trigger: 'hubspot_deal', connection_id: 4 }), null);
+    assert.equal(await T.foreignRefs(own, 7, 1, { trigger: 'hubspot_deal', connection_id: 5 }), 'hubspot', 'no such connection');
+    assert.equal(await T.foreignRefs(own, 8, 1, { trigger: 'hubspot_deal', connection_id: 4 }), 'hubspot', 'another workspace\'s');
+    const none = rec();
+    assert.equal(await T.foreignRefs(none, 7, 1, { trigger: 'hubspot_deal' }), null);
+    assert.equal(none.calls.some(c => /workspace_hubspot/.test(c.sql)), false);
+    const other = rec();
+    await T.foreignRefs(other, 7, 1, { trigger: 'deal_new', connection_id: 4 });
+    assert.equal(other.calls.some(c => /workspace_hubspot/.test(c.sql)), false, 'only for this start');
+  });
+  test('it finds the deals the sync MADE since the workflow was switched on — of the workspace, once each, of the account when one is named', async () => {
+    for (const [config, account] of [[{}, null], [{ connection_id: 4 }, 4]]) {
+      const db = rec();
+      assert.deepEqual(await T.find(db, flow(config), new Date()), []);
+      assert.equal(db.calls.length, 1);
+      const { sql, params } = db.calls[0];
+      assert.ok(sql.includes("SELECT l.deal_id, 'hs' || l.id AS key FROM hubspot_deals l WHERE l.workspace_id = $1 AND l.created_at >= $5 AND ($6::int IS NULL OR l.connection_id = $6) AND ($7::text IS NULL OR l.seen->>'pipeline' = $7) AND l.made"), sql);
+      assert.ok(sql.includes('JOIN deals d ON d.id = e.deal_id AND d.workspace_id = $1'), 'the deal is this workspace\'s');
+      assert.ok(sql.includes('NOT EXISTS (SELECT 1 FROM journey_runs r WHERE r.flow_id = $2 AND r.deal_id = e.deal_id AND r.event_key = e.key)'), 'once per deal that arrived');
+      assert.deepEqual(params, [7, 1, null, T.ENROLL_LIMIT, ON, account, null]);
+    }
+  });
+  test('limited to a pipeline: the pipeline is passed on; what the database answers is what is taken in', async () => {
+    const db = rec(() => ({ rows: [{ deal_id: 60, key: 'hs3' }, { deal_id: 61, key: 'hs4' }] }));
+    assert.deepEqual(await T.find(db, flow({ pipeline_id: 3, connection_id: 4 }), new Date()), [{ dealId: 60, key: 'hs3' }, { dealId: 61, key: 'hs4' }]);
+    assert.deepEqual(db.calls[0].params, [7, 1, 3, T.ENROLL_LIMIT, ON, 4, null]);
+    assert.ok(db.calls[0].sql.includes('($3::int IS NULL OR d.pipeline_id = $3)'));
+  });
+  test('the account is a value in the statement, never part of it; a workflow that is off asks nothing', async () => {
+    assert.match(code, /AND \(\$7::text IS NULL OR l\.seen->>'pipeline' = \$7\) AND \$\{how\}`,\s+\[flow\.activated_at, scope\.account, scope\.pipeline\]\);/);
+    // an account that is no id cannot be saved; were one there all the same, nothing is taken in — not every account's deals
+    for (const connection_id of ['4 OR TRUE', '4', 0, 1.5, {}]) {
+      const db = rec();
+      assert.deepEqual(await T.find(db, flow({ connection_id }), new Date()), [], String(connection_id));
+      assert.equal(db.calls.length, 0);
+    }
+    const off = rec();
+    assert.deepEqual(await T.find(off, { ...flow(), activated_at: null }, new Date()), []);
+    assert.equal(off.calls.length, 0);
+  });
+  test('switching on writes nothing down for it: nothing from before is taken in, because only rows made after count', async () => {
+    const db = rec();
+    assert.equal(await T.baseline(db, flow()), 0);
+    assert.deepEqual(db.calls, []);
+  });
+});
+
+// HUBSPOT_CHANGES Part 5 (CUSTOMER_JOURNEY_CHANGES Part 32): "a deal arrives from HubSpot" says what counts (`how`:
+// made / linked / both; saved without it: made), every HubSpot start may name one HubSpot pipeline of its account
+// (`hs_pipeline`, only with the account, and only one that account has connected), and two new starts:
+// hubspot_stage (HubSpot changed a followed deal's stage) and hubspot_note (a HubSpot note was written here) — both
+// found in hubspot_events, written by the sync with the stage note / the HubSpot note.
+describe('HubSpot in workflows: what counts, a pipeline, stage changes and notes (Part 5)', () => {
+  const rec = answers => { const calls = []; return { calls, query: async (sql, p) => { const t = String(sql).replace(/\s+/g, ' ').trim(); calls.push({ sql: t, params: p }); return answers ? answers(t, p) : { rows: [], rowCount: 0 }; } }; };
+  const ON = new Date('2026-11-19T08:00:00Z');
+  const flow = (trigger, more = {}) => ({ id: 1, workspace_id: 7, activated_at: ON, config: { trigger, ...BASE, ...more } });
+  test('three HubSpot starts among the deals, each with the account and the pipeline; only the first has `how`', () => {
+    assert.deepEqual(T.HUBSPOT_TRIGGERS, ['hubspot_deal', 'hubspot_stage', 'hubspot_note']);
+    assert.deepEqual(T.TRIGGERS.hubspot_stage, { cat: 'deals', uses: ['connection_id', 'hs_pipeline'] });
+    assert.deepEqual(T.TRIGGERS.hubspot_note, { cat: 'deals', uses: ['connection_id', 'hs_pipeline'] });
+    assert.deepEqual(T.HUBSPOT_HOW, ['made', 'linked', 'both']);
+    for (const k of T.HUBSPOT_TRIGGERS) assert.equal(T.watches(k), false, `${k}: found by its rows, not by watching`);
+  });
+  test('`how`: one of the three, kept; left out: not saved (it means made); anything else refused', () => {
+    for (const how of ['made', 'linked', 'both']) assert.deepEqual(ok({ trigger: 'hubspot_deal', how }), { trigger: 'hubspot_deal', ...BASE, how });
+    assert.deepEqual(ok({ trigger: 'hubspot_deal', how: null }), { trigger: 'hubspot_deal', ...BASE });
+    for (const how of ['MADE', 'all', '', 'made; DROP TABLE deals', 1, ['made'], {}, 'constructor']) bad({ trigger: 'hubspot_deal', how }, 'start');
+    assert.deepEqual(ok({ trigger: 'hubspot_stage', how: 'linked' }), { trigger: 'hubspot_stage', ...BASE }, 'only "a deal arrives from HubSpot" has it');
+    assert.deepEqual(ok({ trigger: 'deal_new', how: 'linked', hs_pipeline: 'default' }), { trigger: 'deal_new', ...BASE });
+  });
+  test('`hs_pipeline`: HubSpot\'s id as text, only together with an account', () => {
+    for (const trigger of T.HUBSPOT_TRIGGERS) {
+      assert.deepEqual(ok({ trigger, connection_id: 4, hs_pipeline: 'default' }), { trigger, ...BASE, connection_id: 4, hs_pipeline: 'default' });
+      assert.deepEqual(ok({ trigger, connection_id: 4, hs_pipeline: 'a-1_B' }).hs_pipeline, 'a-1_B');
+      bad({ trigger, hs_pipeline: 'default' }, 'start');   // a pipeline without the account it belongs to
+      for (const hs_pipeline of ['', 'x'.repeat(65), 'a b', "x'; --", 5, ['default'], {}]) bad({ trigger, connection_id: 4, hs_pipeline }, 'start');
+    }
+  });
+  test('the account must be the workspace\'s, the pipeline one that account has connected; one statement, values only', async () => {
+    const db = rec((t, p) => ({ rows: p[0] === 7 && p[1] === 4 ? [{ pipeline_map: { default: { pipeline_id: 3, create: true }, '777': { pipeline_id: 4, create: false } } }] : [] }));
+    for (const trigger of T.HUBSPOT_TRIGGERS) {
+      assert.equal(await T.foreignRefs(db, 7, 1, { trigger, connection_id: 4 }), null);
+      assert.equal(await T.foreignRefs(db, 7, 1, { trigger, connection_id: 4, hs_pipeline: 'default' }), null);
+      assert.equal(await T.foreignRefs(db, 7, 1, { trigger, connection_id: 4, hs_pipeline: '777' }), null);
+      assert.equal(await T.foreignRefs(db, 7, 1, { trigger, connection_id: 4, hs_pipeline: 'other' }), 'hubspot', `${trigger}: a pipeline the account has not connected`);
+      assert.equal(await T.foreignRefs(db, 7, 1, { trigger, connection_id: 4, hs_pipeline: 'constructor' }), 'hubspot', 'nothing an object has by itself');
+      assert.equal(await T.foreignRefs(db, 7, 1, { trigger, connection_id: 5, hs_pipeline: 'default' }), 'hubspot', 'another account');
+      assert.equal(await T.foreignRefs(db, 8, 1, { trigger, connection_id: 4 }), 'hubspot', 'another workspace\'s');
+    }
+    for (const c of db.calls) assert.equal(c.sql, 'SELECT pipeline_map FROM workspace_hubspot WHERE workspace_id = $1 AND id = $2');
+    const odd = rec(() => ({ rows: [{ pipeline_map: null }] }));
+    assert.equal(await T.foreignRefs(odd, 7, 1, { trigger: 'hubspot_note', connection_id: 4, hs_pipeline: 'default' }), 'hubspot', 'an account with no pipelines connected');
+    assert.equal(await T.foreignRefs(odd, 7, 1, { trigger: 'hubspot_note', connection_id: 4 }), null);
+  });
+  test('"a deal arrives from HubSpot": `how` chooses a fixed piece of the statement — made, not made, or either', async () => {
+    for (const [how, piece] of [[undefined, 'l.made'], ['made', 'l.made'], ['linked', 'NOT l.made'], ['both', 'TRUE']]) {
+      const db = rec();
+      await T.find(db, flow('hubspot_deal', how ? { how } : {}), new Date());
+      const { sql } = db.calls[0];
+      assert.ok(sql.includes(`AND ($7::text IS NULL OR l.seen->>'pipeline' = $7) AND ${piece})`), `${how}: ${sql}`);
+      assert.equal((sql.match(/l\.made/g) || []).length, piece === 'TRUE' ? 0 : 1);
+    }
+    for (const how of ['TRUE) OR (1=1', 'constructor', 'all']) {   // never saved so; were one there all the same: nothing, not everything
+      const db = rec();
+      assert.deepEqual(await T.find(db, flow('hubspot_deal', { how }), new Date()), [], how);
+      assert.equal(db.calls.length, 0);
+    }
+    assert.match(code, /const HOW_SQL = \{ made: 'l\.made', linked: 'NOT l\.made', both: 'TRUE' \};/);
+  });
+  test('the pipeline is a value ($7), with the account ($6); a pipeline saved without an account, or no id, takes in nothing', async () => {
+    const db = rec();
+    await T.find(db, flow('hubspot_deal', { connection_id: 4, hs_pipeline: 'default', how: 'both' }), new Date());
+    assert.deepEqual(db.calls[0].params, [7, 1, null, T.ENROLL_LIMIT, ON, 4, 'default']);
+    for (const more of [{ hs_pipeline: 'default' }, { connection_id: 4, hs_pipeline: "x' OR TRUE" }, { connection_id: 4, hs_pipeline: 5 }, { connection_id: 'x', hs_pipeline: 'default' }]) {
+      for (const trigger of T.HUBSPOT_TRIGGERS) {
+        const none = rec();
+        assert.deepEqual(await T.find(none, flow(trigger, more), new Date()), [], `${trigger} ${JSON.stringify(more)}`);
+        assert.equal(none.calls.length, 0);
+      }
+    }
+  });
+  test('HubSpot changed a stage / a note arrived: hubspot_events of that kind since the switch-on, once each; the account and the pipeline as values', async () => {
+    for (const [trigger, kind] of [['hubspot_stage', 'stage'], ['hubspot_note', 'note']]) {
+      for (const [more, account, pipe] of [[{}, null, null], [{ connection_id: 4 }, 4, null], [{ connection_id: 4, hs_pipeline: 'default' }, 4, 'default']]) {
+        const db = rec(() => ({ rows: [{ deal_id: 60, key: 'he9' }] }));
+        assert.deepEqual(await T.find(db, flow(trigger, { ...more, pipeline_id: 3 }), new Date()), [{ dealId: 60, key: 'he9' }]);
+        const { sql, params } = db.calls[0];
+        assert.ok(sql.includes(`SELECT e.deal_id, 'he' || e.id AS key FROM hubspot_events e WHERE e.workspace_id = $1 AND e.kind = '${kind}' AND e.created_at >= $5 AND ($6::int IS NULL OR e.connection_id = $6) AND ($7::text IS NULL OR e.hs_pipeline = $7)`), sql);
+        assert.ok(sql.includes('JOIN deals d ON d.id = e.deal_id AND d.workspace_id = $1'), 'the deal is this workspace\'s');
+        assert.ok(sql.includes('NOT EXISTS (SELECT 1 FROM journey_runs r WHERE r.flow_id = $2 AND r.deal_id = e.deal_id AND r.event_key = e.key)'), 'once per event');
+        assert.ok(sql.includes('($3::int IS NULL OR d.pipeline_id = $3)'), 'the pipeline here the start is limited to');
+        assert.deepEqual(params, [7, 1, 3, T.ENROLL_LIMIT, ON, account, pipe]);
+      }
+    }
+    assert.match(code, /e\.kind = '\$\{kind === 'note' \? 'note' : 'stage'\}'/, 'the kind is one of two fixed words, never text from the config');
+  });
+  test('switching on writes nothing down; a workflow that is off asks nothing', async () => {
+    for (const trigger of T.HUBSPOT_TRIGGERS) {
+      const db = rec();
+      assert.equal(await T.baseline(db, flow(trigger)), 0);
+      assert.deepEqual(await T.find(db, { ...flow(trigger), activated_at: null }, new Date()), []);
+      assert.deepEqual(db.calls, []);
+    }
   });
 });

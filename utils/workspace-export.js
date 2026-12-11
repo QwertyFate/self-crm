@@ -55,11 +55,17 @@
                                      and its result link), workspace_mail and
                                      email_accounts (a Google sign-in, sealed
                                      under this server's secret), api_keys,
-                                     workspace_notetaker_ai, facebook_pages
+                                     workspace_notetaker_ai, facebook_pages,
+                                     workspace_hubspot (a HubSpot service key)
                                      (the Facebook Pages the platform's admin
                                      gave to the workspace, each with its
                                      sealed token: given anew where it runs)
-     history about the workspace     facebook_leads (which leads Facebook
+     history about the workspace     hubspot_deals, hubspot_notes and
+                                     hubspot_events (which deal and note here is
+                                     which one in a HubSpot account, and what the
+                                     sync saw happen; they belong to a
+                                     connection, and that is not in the bundle),
+                                     facebook_leads (which leads Facebook
                                      announced here and what became of them;
                                      the contacts they made are in the bundle),
                                      webhook_logs, engine_deliveries,
@@ -161,9 +167,9 @@ const TABLES = [
 // every table db.js creates: tests/routes/admin-transfer.test.js fails when a new table is in neither.
 const LEFT_OUT = {
   workspace_webhook: 'secret', workspace_calcom: 'secret', workspace_calendly: 'secret', workspace_engine: 'secret', workspace_fonio: 'secret', workspace_mail: 'secret', email_accounts: 'secret',
-  api_keys: 'secret', workspace_notetaker_ai: 'secret', facebook_pages: 'secret',
+  api_keys: 'secret', workspace_notetaker_ai: 'secret', facebook_pages: 'secret', workspace_hubspot: 'secret',
   webhook_logs: 'history', engine_deliveries: 'history', engine_api_requests: 'history', idempotency_keys: 'history', notetaker_recordings: 'history', notifications: 'history',
-  journey_sends: 'history', facebook_leads: 'history',
+  journey_sends: 'history', facebook_leads: 'history', hubspot_deals: 'history', hubspot_notes: 'history', hubspot_events: 'history',
   journey_watch: 'rebuilt',
   chat_messages: 'chatter', chat_reads: 'chatter', break_scores: 'chatter',
   invite_codes: 'access', password_resets: 'access',

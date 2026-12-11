@@ -130,3 +130,27 @@ describe('how it is built', () => {
     assert.deepEqual(Object.keys(routes).sort(), ['MAX_NAME', 'MAX_ROUTES', 'MAX_ROUTE_ID', 'checkRouter', 'foreignRefs', 'lines', 'relink', 'setLine', 'taken']);
   });
 });
+
+// A route may ask "Did the deal come from HubSpot?" like an If / else (HUBSPOT_CHANGES Part 4): kept, its account
+// checked against the workspace, and answered from the row's hubspot_connections.
+describe('a route that asks whether the deal came from HubSpot', () => {
+  test('kept with its account, or with none (any account)', () => {
+    assert.deepEqual(routes.checkRouter({ routes: [{ name: 'HubSpot', when: { test: 'hubspot', connection_id: 4, stage_ids: [1] } }, { name: 'Any', when: { test: 'hubspot' } }] }).config.routes.map(r => r.when),
+      [{ test: 'hubspot', connection_id: 4 }, { test: 'hubspot' }]);
+    assert.ok(routes.checkRouter({ routes: [{ name: 'x', when: { test: 'hubspot', connection_id: '4' } }] }).code, 'an account that is no id');
+  });
+  test('an account not of this workspace is refused as an If / else refuses it', async () => {
+    assert.equal(await routes.foreignRefs(fakePool([]), 7, { routes: [{ id: 1, when: { test: 'hubspot', connection_id: 9 } }] }), 'hubspot');
+    assert.equal(await routes.foreignRefs(fakePool([{ id: 9 }]), 7, { routes: [{ id: 1, when: { test: 'hubspot', connection_id: 9 } }] }), null);
+    const none = fakePool([]);
+    assert.equal(await routes.foreignRefs(none, 7, { routes: [{ id: 1, when: { test: 'hubspot' } }] }), null);
+    assert.deepEqual(none.asked, []);
+  });
+  test('a deal goes down the route of the account it came through, and down "any account"', async () => {
+    const config = { routes: [{ id: 1, name: 'Sales', when: { test: 'hubspot', connection_id: 4 }, next_id: 40 }, { id: 2, name: 'Partner', when: { test: 'hubspot', connection_id: 6 }, next_id: 41 }, { id: 3, name: 'Any', when: { test: 'hubspot' }, next_id: 42 }] };
+    const went = async ids => (await routes.taken(null, { ...DEAL, hubspot_connections: ids }, config)).map(r => r.id);
+    assert.deepEqual(await went([4]), [1, 3]);
+    assert.deepEqual(await went([6]), [2, 3]);
+    assert.deepEqual(await went(null), []);
+  });
+});

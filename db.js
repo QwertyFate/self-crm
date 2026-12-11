@@ -494,6 +494,117 @@ async function initDb() {
       last_error      TEXT
     )
   `);
+  // HubSpot (HUBSPOT_CHANGES Parts 1 and 1b): the HubSpot accounts a workspace reads from — several, each with a
+  // name the workspace gives it. key_sealed is a HubSpot service key, sealed like the Cal.com key. `can` says per
+  // ability (deals, contacts, owners, pipelines, notes) whether the key may read it — true, or why not;
+  // missing_scopes the scopes HubSpot named; *_seen how many records it sees. One row per HubSpot account
+  // (portal_id) and per name in a workspace. `id` is unique by its index, not by a primary key: the table's first
+  // day had workspace_id as its primary key (one account per workspace), and that key is dropped below.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS workspace_hubspot (
+      id              SERIAL NOT NULL,
+      workspace_id    INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      name            TEXT NOT NULL DEFAULT '',
+      key_sealed      TEXT NOT NULL,
+      portal_id       BIGINT,
+      portal_name     TEXT,
+      ui_domain       TEXT,
+      hs_timezone     TEXT,
+      hs_currency     TEXT,
+      can             JSONB NOT NULL DEFAULT '{}',
+      missing_scopes  JSONB NOT NULL DEFAULT '[]',
+      deals_seen      INTEGER,
+      contacts_seen   INTEGER,
+      connected_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      connected_at    TIMESTAMPTZ DEFAULT NOW(),
+      checked_at      TIMESTAMPTZ,
+      updated_at      TIMESTAMPTZ DEFAULT NOW(),
+      last_error      TEXT
+    )
+  `);
+  // a table made on its first day: its one-per-workspace key goes, it gets an id and a name ('' = not named yet:
+  // shown by the account's own name)
+  await pool.query(`ALTER TABLE workspace_hubspot DROP CONSTRAINT IF EXISTS workspace_hubspot_pkey`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS id SERIAL`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS workspace_hubspot_id_idx      ON workspace_hubspot (id)`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS workspace_hubspot_account_idx ON workspace_hubspot (workspace_id, portal_id)`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS workspace_hubspot_name_idx    ON workspace_hubspot (workspace_id, LOWER(name))`);
+  // HubSpot, what is mirrored and how (HUBSPOT_CHANGES Parts 2 and 3; utils/hubspot-sync.js). Per connection: whose
+  // deals (owner_ids, HubSpot's ids as text — Part 2; no longer read since Part 4: see member_ids below), of which HubSpot pipelines
+  // (pipeline_ids; none = every one), which HubSpot stage is which stage here (stage_map), where a new deal goes
+  // whose stage is not in that map (target_pipeline_id), and whether the worker keeps it in sync (sync_on).
+  // deals_cursor / notes_cursor: up to which hs_lastmodifieddate (ms) deals / notes were looked at. options: the
+  // owners and pipelines as last read from HubSpot (their names, for the page and for the notes). last_sync: what
+  // the last run did, or why it failed. sync_claim: a run is under way since then (stale after ten minutes).
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS owner_ids          JSONB NOT NULL DEFAULT '[]'`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS pipeline_ids       JSONB NOT NULL DEFAULT '[]'`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS stage_map          JSONB NOT NULL DEFAULT '{}'`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS target_pipeline_id INTEGER REFERENCES pipelines(id) ON DELETE SET NULL`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS sync_on            BOOLEAN NOT NULL DEFAULT false`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS deals_cursor       BIGINT`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS notes_cursor       BIGINT`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS options            JSONB NOT NULL DEFAULT '{}'`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS last_sync_at       TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS last_sync          JSONB`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS sync_claim         TIMESTAMPTZ`);
+  // Part 4: "whose" is the CRM's own team — member_ids, ids of users of this workspace (none ticked = nothing is
+  // followed): a HubSpot deal is followed when its contact is a contact here assigned to someone ticked, or when it
+  // is linked to a deal here assigned to someone ticked. first_run_at: when the account's first run that finished
+  // began (the "first import") — set once, never moved; a HubSpot deal created after it is linked only by its title.
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS member_ids         JSONB NOT NULL DEFAULT '[]'`);
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS first_run_at       TIMESTAMPTZ`);
+  // Which deal here is which deal in HubSpot, per connection. made: the sync created the deal here (false: it was
+  // linked to one that was there). seen: the HubSpot values last seen (property → text) — what a later look is
+  // compared with, so that a change over there becomes a note here. Gone with its connection, and with its deal.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS hubspot_deals (
+      id            SERIAL PRIMARY KEY,
+      workspace_id  INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      connection_id INTEGER NOT NULL REFERENCES workspace_hubspot(id) ON DELETE CASCADE,
+      deal_id       INTEGER NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
+      hs_deal_id    TEXT NOT NULL,
+      made          BOOLEAN NOT NULL DEFAULT false,
+      seen          JSONB NOT NULL DEFAULT '{}',
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (connection_id, hs_deal_id)
+    )
+  `);
+  await pool.query(`CREATE INDEX IF NOT EXISTS hubspot_deals_deal_idx ON hubspot_deals (deal_id)`);
+  // A HubSpot note that was written down here, so that it is written down once (activity_id: the note it became).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS hubspot_notes (
+      connection_id INTEGER NOT NULL REFERENCES workspace_hubspot(id) ON DELETE CASCADE,
+      hs_note_id    TEXT NOT NULL,
+      workspace_id  INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      activity_id   INTEGER REFERENCES activities(id) ON DELETE SET NULL,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (connection_id, hs_note_id)
+    )
+  `);
+  // The note's text as last written down (a hash of it, HUBSPOT_CHANGES Part 3): a note edited in HubSpot afterwards
+  // is written down once more, as "updated". NULL: remembered before this column (its next sighting only notes it).
+  await pool.query(`ALTER TABLE hubspot_notes ADD COLUMN IF NOT EXISTS body_hash TEXT`);
+  // Part 5: which HubSpot pipeline is synced into which pipeline here — pipeline_map { "<HubSpot pipeline id>":
+  // { pipeline_id: <our pipeline>, create: <a new deal when none is found> } } (a HubSpot pipeline not in it is not
+  // synced). It takes the place of pipeline_ids and target_pipeline_id, which stay as columns, no longer read.
+  await pool.query(`ALTER TABLE workspace_hubspot ADD COLUMN IF NOT EXISTS pipeline_map JSONB NOT NULL DEFAULT '{}'`);
+  // What the HubSpot sync saw happen to a deal, for the workflows' starts "HubSpot changed the deal's stage" (kind
+  // 'stage') and "A note arrived from HubSpot" (kind 'note'): written in the same transaction as the note it goes
+  // with; hs_pipeline is the deal's HubSpot pipeline then. Gone with its connection, and with its deal.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS hubspot_events (
+      id            SERIAL PRIMARY KEY,
+      workspace_id  INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      connection_id INTEGER NOT NULL REFERENCES workspace_hubspot(id) ON DELETE CASCADE,
+      deal_id       INTEGER NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
+      kind          TEXT NOT NULL CHECK (kind IN ('stage','note')),
+      hs_pipeline   TEXT,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await pool.query(`CREATE INDEX IF NOT EXISTS hubspot_events_ws_idx ON hubspot_events (workspace_id, created_at)`);
   // A Calendly booking is an activity of type 'meeting' with source 'calendly' (CALENDLY_CHANGES Part 2):
   // calendly_uri is the INVITEE's URI, Calendly's name for one person's booking (a cancellation finds its entry by
   // it, a reschedule renames it to the new invitee; one entry per booking per workspace); calendly_event_uri is the
@@ -726,7 +837,7 @@ async function initDb() {
   await pool.query(`ALTER TABLE activities ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'user'`);
   try {
     await pool.query(`ALTER TABLE activities DROP CONSTRAINT IF EXISTS activities_source_check`);
-    await pool.query(`ALTER TABLE activities ADD CONSTRAINT activities_source_check CHECK(source IN ('user','engine','calcom','notetaker','fonio','calendly','journey'))`);   // 'journey': written by a workflow's step (utils/journey-run.js)
+    await pool.query(`ALTER TABLE activities ADD CONSTRAINT activities_source_check CHECK(source IN ('user','engine','calcom','notetaker','fonio','calendly','journey','hubspot'))`);   // 'journey': written by a workflow's step (utils/journey-run.js); 'hubspot': by the HubSpot sync (utils/hubspot-sync.js)
   } catch (e) {
     if (e.code !== '42710') throw e;
   }

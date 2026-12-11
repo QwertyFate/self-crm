@@ -235,7 +235,7 @@ describe('an entry in plain words', () => {
       assert.match(en, /^Wohnung 3 — taken in \(start: .{8,}\)$/, key); assert.match(de, /^Wohnung 3 — aufgenommen \(Auslöser: .{8,}\)$/, key);
       seen.add(en);
     }
-    assert.equal(seen.size, 29, 'every start that takes a deal in says its own name');
+    assert.equal(seen.size, 32, 'every start that takes a deal in says its own name');
     assert.equal(line(entry(3, { event: 'entered', detail: 'manual', actor_name: 'Olga' })), 'Wohnung 3 — put in by Olga');
     assert.equal(line(entry(3, { event: 'entered', detail: 'manual' })), 'Wohnung 3 — put in by hand');
     assert.equal(line(entry(3, { event: 'entered', detail: 'restart', actor_name: 'Olga' })), 'Wohnung 3 — started again by Olga');

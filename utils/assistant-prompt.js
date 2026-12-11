@@ -117,6 +117,9 @@ Deals:
 - assigned: a deal was assigned to a person, also when it passed from one person to another. No settings.
 - urgency: a deal's urgency changed. Settings: min_urgency (optional, 1 to 4): only when the urgency rose to that level or above from below it.
 - deal_field: a field of the deal changed. Settings: field_key (required, the key of one of the workspace's deal fields), value (optional, up to 200 characters): only when the field now holds exactly this value; capitals and outer spaces do not count.
+- hubspot_deal: a deal came from HubSpot. Settings: how (optional, one of made, linked, both: made — the HubSpot sync created the deal here, linked — it linked a HubSpot deal to a deal that was here, both — either; left out: made), connection_id (optional, the id of one of the workspace's HubSpot accounts; left out: any of them), hs_pipeline (optional, HubSpot's id of one pipeline of that account, only together with connection_id). You cannot read those accounts or their pipelines: leave connection_id and hs_pipeline out unless the admin gives you the ids.
+- hubspot_stage: HubSpot changed the stage of a deal the HubSpot sync follows (whether the deal moved here or only got a note). Settings: connection_id (optional, as for hubspot_deal), hs_pipeline (optional, as for hubspot_deal).
+- hubspot_note: a note from HubSpot was written on a deal here (new, or a note edited in HubSpot). Settings: connection_id (optional, as for hubspot_deal), hs_pipeline (optional, as for hubspot_deal).
 - manual: nothing starts it by itself. People put deals into it by hand ("Add to a workflow" on a deal). No settings.
 
 Contacts:
@@ -212,6 +215,7 @@ A branch step's config, and a route's when, is one question: { "test": … } wit
 - contact_owner: who the contact is assigned to. Needs op and user_ids exactly as deal_owner.
 - deal_age: when the deal was created. Needs op: older or newer (than so long ago) with minutes (a whole number from 1 to 5256000), or before or after (a day; after includes the day itself) with date as "YYYY-MM-DD".
 - contact_age: when the contact was created. Needs op with minutes or date exactly as deal_age.
+- hubspot: the deal came from HubSpot (its sync created or linked it). connection_id (the id of one of the workspace's HubSpot accounts) may be given to mean that account only, and with it hs_pipeline (HubSpot's id of one pipeline of that account) to mean that pipeline only; leave both out unless the admin gives you the ids. Needs nothing more.
 
 ## Comparing a field
 

@@ -1030,7 +1030,7 @@ describe('the lines that carry the engine\'s guarantees', () => {
   // Part 22: an age is counted back from the moment the row is run, and the row carries who and when
   test('a branch box is asked at the moment of the run, with the deal\'s and the contact\'s assignee and creation in the row', () => {
     assert.match(code, /d\.custom_data AS deal_data, d\.created_at AS deal_created_at,/);
-    assert.match(code, /c\.custom_data AS contact_data, c\.onboarding_status, c\.assigned_to AS contact_assigned_to, c\.created_at AS contact_created_at\s+FROM journey_runs r/);
+    assert.match(code, /c\.custom_data AS contact_data, c\.onboarding_status, c\.assigned_to AS contact_assigned_to, c\.created_at AS contact_created_at,\s+\(SELECT array_agg\(l\.connection_id\) FROM hubspot_deals l WHERE l\.deal_id = d\.id\) AS hubspot_connections,\s+\(SELECT jsonb_agg\(jsonb_build_object\('c', l\.connection_id, 'p', l\.seen->>'pipeline'\)\) FROM hubspot_deals l WHERE l\.deal_id = d\.id\) AS hubspot_links\s+FROM journey_runs r/, 'and the HubSpot accounts the deal came through (HUBSPOT_CHANGES Part 4), each with its HubSpot pipeline (Part 5)');
     assert.match(code, /LEFT JOIN contacts c ON c\.id = d\.contact_id AND c\.workspace_id = d\.workspace_id/, 'a contact of another workspace is not read');
   });
   test('a branch box does nothing to the deal: its answer picks the line, and a line that leads nowhere ends the workflow', () => {

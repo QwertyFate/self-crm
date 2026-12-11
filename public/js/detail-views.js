@@ -64,7 +64,32 @@ const DV_ACT_TYPES = [
   { id: 'whatsapp', label: 'act_whatsapp', icon: 'message-circle', verb: 'act_verb_whatsapp', ph: 'act_ph_whatsapp' },
   { id: 'meeting', label: 'act_meeting', icon: 'calendar', verb: 'act_verb_meeting', ph: 'act_ph_meeting' },   // a Cal.com booking, or a meeting logged by hand
 ];
-const dvTypeOf = id => DV_ACT_TYPES.find(x => x.id === id) || DV_ACT_TYPES[0];
+// What the HubSpot sync writes (HUBSPOT_CHANGES Part 7) is stored as a note with source 'hubspot' and the text
+// "HubSpot · <account>: …". Where activities are listed it is a type of its own, "HubSpot" — shown and filtered, never
+// one to log by hand (not in DV_ACT_TYPES, whose buttons log). The row itself stays a note: the Engine, the workflows
+// and the server read it as one.
+const DV_HUBSPOT_TYPE = { id: 'hubspot', label: 'act_hubspot', icon: 'refresh' };
+const DV_SHOWN_TYPES = [...DV_ACT_TYPES, DV_HUBSPOT_TYPE];
+function dvKindOf(a) { return a && a.source === 'hubspot' ? 'hubspot' : a ? a.type : undefined; }
+const dvTypeOf = id => DV_SHOWN_TYPES.find(x => x.id === id) || DV_ACT_TYPES[0];
+// The types a filter offers: every one that can be logged, and "HubSpot" only while a listed entry is one (or it is the
+// filter chosen), so a workspace without HubSpot never sees it.
+function dvFilterTypes(list, chosen) { return chosen === 'hubspot' || (list || []).some(a => dvKindOf(a) === 'hubspot') ? DV_SHOWN_TYPES : DV_ACT_TYPES; }
+// A HubSpot entry's account, and its text without "HubSpot · <account>: " (in the stored, escaped shape). An entry whose
+// text does not begin so (edited by hand, say) keeps it whole and names no account.
+function dvHubspotParts(a) {
+  const content = a ? a.content : '';
+  if (dvKindOf(a) !== 'hubspot') return { account: '', content };
+  const m = /^HubSpot · ([^<]{1,400}?): /.exec(String(content || ''));
+  return m ? { account: dvActText(m[1]), content: String(content).slice(m[0].length) } : { account: '', content };
+}
+// The account's tag beside a HubSpot entry's type; '' for every other entry.
+function dvHubspotTagHtml(a, style = '') {
+  const { account } = dvHubspotParts(a);
+  return account ? `<span class="badge badge-outline" title="${esc(t('act_hubspot_account'))}"${style ? ` style="${style}"` : ''}>${esc(account)}</span>` : '';
+}
+// An entry's text in a list: a preview (dvActPreviewHtml), a HubSpot entry's without its account prefix.
+function dvListPreviewHtml(a) { return dvActPreviewHtml(dvHubspotParts(a).content); }
 const dvPlural = (n, oneKey, manyKey) => n === 1 ? t(oneKey) : tf(manyKey, { n });   // dictionary keys: the singular carries its "1", the plural a {n}
 const dvLower = w => currentLang === 'de' ? w : w.toLowerCase();   // a noun inside an English sentence is lower case; German keeps the capital
 const dvNotSet = () => `<span class="muted">${esc(t('not_set'))}</span>`;
@@ -106,7 +131,7 @@ function dvNoteMoreHtml(a, opener = '') {
 // The whole note in a window: its kind and when it was written as the title, the note scrolling inside.
 function dvOpenNote(a) {
   if (!a) return;
-  ui.modal({ title: `${t(dvTypeOf(a.type).label)} · ${dvWhen(a.created_at)}`, size: 'lg', body: `<div class="note-full">${dvActHtml(a.content)}</div>`,
+  ui.modal({ title: `${t(dvTypeOf(dvKindOf(a)).label)} · ${dvWhen(a.created_at)}`, size: 'lg', body: `<div class="note-full">${dvActHtml(a.content)}</div>`,
     footer: `<button class="btn btn-secondary" data-close>${esc(t('btn_close'))}</button>` });
 }
 // Every http(s) address in ALREADY ESCAPED text becomes a link; closing punctuation stays outside it.
@@ -940,7 +965,7 @@ async function openDealDetail(id, opts = {}) {
   function miniActs() {
     const list = S.acts.slice(0, 3);
     return `<section class="dd-mini" aria-label="${esc(t('dv_latest_activity'))}"><div class="dd-mini-head"><span>${esc(t('dv_latest_activity'))}</span><button class="btn btn-ghost btn-sm" data-act="goto" data-tab="activity">${esc(t('dv_view_all'))}</button></div>
-      ${list.length ? list.map(a => { const ty = dvTypeOf(a.type); return `<div class="dd-mini-row"><span class="tl-ic ${a.type}">${icon(ty.icon)}</span><div class="grow" style="min-width:0"><div class="row-between"><b>${esc(t(ty.label))}</b><span class="muted" style="font-size:var(--fs-sm)" title="${esc(dvWhen(a.created_at))}">${esc(dvAgoHours(a.created_at))}</span></div><div class="dd-clamp">${dvActHtml(a.content)}</div></div></div>`; }).join('')
+      ${list.length ? list.map(a => { const kind = dvKindOf(a), ty = dvTypeOf(kind); return `<div class="dd-mini-row"><span class="tl-ic ${kind}">${icon(ty.icon)}</span><div class="grow" style="min-width:0"><div class="row-between"><b>${esc(t(ty.label))}${dvHubspotTagHtml(a, 'margin-left:6px')}</b><span class="muted" style="font-size:var(--fs-sm)" title="${esc(dvWhen(a.created_at))}">${esc(dvAgoHours(a.created_at))}</span></div><div class="dd-clamp">${dvActHtml(dvHubspotParts(a).content)}</div></div></div>`; }).join('')
         : `<div class="dd-mini-empty">${esc(t('dv_no_activity_yet_dot'))} <button class="btn btn-ghost btn-sm" data-act="goto" data-tab="activity">${esc(t('dv_log_activity'))}</button></div>`}</section>`;
   }
   function overviewHtml() {
@@ -959,16 +984,16 @@ async function openDealDetail(id, opts = {}) {
     return `<div class="dd-hint">${icon('message-circle')}<span class="grow">${who}${c.phone ? ', ' + esc(c.phone) : ''}</span>${wa ? `<a class="btn btn-secondary btn-sm" href="${esc(wa)}" target="_blank" rel="noopener">${esc(t('dv_open_whatsapp'))}</a>` : ''}</div>`;
   }
   function tlItem(a) {
-    const ty = dvTypeOf(a.type), editing = S.editAct === a.id;
-    return `<div class="tl-item" data-aid="${a.id}"><span class="tl-ic ${a.type}">${icon(ty.icon)}</span><div class="dd-tl-main">
-      <div class="tl-head"><b>${esc(t(ty.label))}</b>${a.cancelled_at ? `<span class="badge badge-danger" style="margin-right:6px">${esc(t('act_cancelled'))}</span>` : ''}${a.bound_deal_id && a.bound_deal_id !== S.d.id ? `<span class="badge badge-outline" title="${esc(t('dv_logged_other_deal'))}" style="margin-right:6px">${esc(a.deal_title || t('dv_other_deal'))}</span>` : ''}${a.logged_by_name ? `<span class="muted">${esc(tf('dv_by_name', { name: a.logged_by_name }))}</span>` : ''}<span class="dd-tl-time muted" title="${esc(dvWhen(a.created_at))}">${esc(dvAgoHours(a.created_at))}</span>
+    const kind = dvKindOf(a), ty = dvTypeOf(kind), editing = S.editAct === a.id;
+    return `<div class="tl-item" data-aid="${a.id}"><span class="tl-ic ${kind}">${icon(ty.icon)}</span><div class="dd-tl-main">
+      <div class="tl-head"><b>${esc(t(ty.label))}</b>${dvHubspotTagHtml(a, 'margin-right:6px')}${a.cancelled_at ? `<span class="badge badge-danger" style="margin-right:6px">${esc(t('act_cancelled'))}</span>` : ''}${a.bound_deal_id && a.bound_deal_id !== S.d.id ? `<span class="badge badge-outline" title="${esc(t('dv_logged_other_deal'))}" style="margin-right:6px">${esc(a.deal_title || t('dv_other_deal'))}</span>` : ''}${a.logged_by_name ? `<span class="muted">${esc(tf('dv_by_name', { name: a.logged_by_name }))}</span>` : ''}<span class="dd-tl-time muted" title="${esc(dvWhen(a.created_at))}">${esc(dvAgoHours(a.created_at))}</span>
         <span class="dd-tl-actions">${dvMeetingButtons(a)}<button class="iconbtn dd-ibtn" data-act="act-edit" data-id="${a.id}" aria-label="${esc(t('edit_entry'))}">${icon('pencil')}</button><button class="iconbtn dd-ibtn" data-act="act-del" data-id="${a.id}" aria-label="${esc(t('delete_entry'))}">${icon('trash')}</button></span></div>
       ${editing ? `<div class="dd-editor"><textarea class="textarea dv-grow" id="dd-act-edit" data-esc rows="3" aria-label="${esc(t('edit_entry'))}">${esc(S.editText)}</textarea>
           <div class="row-between">${ntplButtonHtml('dd-act-edit')}<span class="row">${dvSaveStateHtml('dd-act-state', S.editSave)}<button class="btn btn-secondary btn-sm" data-act="act-cancel">${esc(t('btn_cancel'))}</button><button class="btn btn-primary btn-sm" data-act="act-save" data-id="${a.id}">${esc(t('btn_save'))}</button></span></div></div>`
-        : `<div class="tl-text dd-pre" data-note="${a.id}" title="${esc(t('click_to_edit'))}">${dvActPreviewHtml(a.content)}</div>${dvNoteMoreHtml(a)}${dvJoinRow(a)}`}</div></div>`;
+        : `<div class="tl-text dd-pre" data-note="${a.id}" title="${esc(t('click_to_edit'))}">${dvListPreviewHtml(a)}</div>${dvNoteMoreHtml(a)}${dvJoinRow(a)}`}</div></div>`;
   }
   function activityHtml() {
-    const ty = dvTypeOf(S.type), all = S.acts, list = S.filter ? all.filter(a => a.type === S.filter) : all, c = contactOf();
+    const ty = dvTypeOf(S.type), all = S.acts, list = S.filter ? all.filter(a => dvKindOf(a) === S.filter) : all, c = contactOf();
     return `<form class="dd-compose" id="dd-compose" novalidate aria-label="${esc(t('dv_log_activity'))}">
         <div class="row-between"><div class="seg" role="group" aria-label="${esc(t('dv_activity_type'))}">${DV_ACT_TYPES.map(x => `<button type="button" data-act="ctype" data-type="${x.id}" aria-pressed="${S.type === x.id}">${icon(x.icon, 'ic-sm')}${esc(t(x.label))}</button>`).join('')}</div></div>
         ${hintHtml()}
@@ -1263,7 +1288,7 @@ async function openDealDetail(id, opts = {}) {
     qa: el => quick(el.dataset.type), more: el => moreMenu(el),
     book: () => openCalcomBooking({ dealId: S.d.id, contact: contactOf(), onBooked: async () => { await loadActs(); render('head main'); } }),
     ctype: el => { S.type = el.dataset.type; S.textErr = ''; render('main'); R(`[data-act="ctype"][data-type="${S.type}"]`)?.focus(); },
-    tlfilter: el => ui.select(el, [{ value: null, label: t('dv_all_types') }, ...DV_ACT_TYPES.map(x => ({ value: x.id, label: t(x.label), icon: x.icon }))], S.filter, v => { S.filter = v; render('main'); }),
+    tlfilter: el => ui.select(el, [{ value: null, label: t('dv_all_types') }, ...dvFilterTypes(S.acts, S.filter).map(x => ({ value: x.id, label: t(x.label), icon: x.icon }))], S.filter, v => { S.filter = v; render('main'); }),
     tlclear: () => { S.filter = null; render('main'); },
     'act-edit': el => noteOpen(+el.dataset.id),
     'act-cancel': () => noteBack(),
@@ -1351,12 +1376,12 @@ async function openContactDetail(id, opts = {}) {
     return `<div class="ct-f"><dt>${esc(lbl)}</dt><dd><button class="ct-edit" data-edit="${esc(key)}" title="${esc(t('click_to_edit'))}"><span>${shown}</span>${icon('pencil', 'ic-sm')}</button>${ext}</dd></div>`;
   };
   const actItem = a => {
-    const ty = dvTypeOf(a.type), editing = S.editAct === a.id;
-    return `<div class="tl-item" data-aid="${a.id}"><span class="tl-ic ${a.type}">${icon(ty.icon)}</span><div class="dd-tl-main"><div class="tl-head"><b>${esc(t(ty.label))}</b>${a.cancelled_at ? `<span class="badge badge-danger" style="margin-left:6px">${esc(t('act_cancelled'))}</span>` : ''}${a.deal_title ? `<span class="badge badge-outline" title="${esc(t('dv_logged_on_deal'))}" style="margin-left:6px">${esc(a.deal_title)}</span>` : ''}<span class="muted" style="font-size:var(--fs-sm)">${a.logged_by_name ? esc(tf('dv_by_name', { name: a.logged_by_name })) : ''}</span><span class="muted" style="margin-left:auto;font-size:var(--fs-sm)" title="${esc(dvWhen(a.created_at))}">${esc(dvAgoHours(a.created_at))}</span>
+    const kind = dvKindOf(a), ty = dvTypeOf(kind), editing = S.editAct === a.id;
+    return `<div class="tl-item" data-aid="${a.id}"><span class="tl-ic ${kind}">${icon(ty.icon)}</span><div class="dd-tl-main"><div class="tl-head"><b>${esc(t(ty.label))}</b>${dvHubspotTagHtml(a, 'margin-left:6px')}${a.cancelled_at ? `<span class="badge badge-danger" style="margin-left:6px">${esc(t('act_cancelled'))}</span>` : ''}${a.deal_title ? `<span class="badge badge-outline" title="${esc(t('dv_logged_on_deal'))}" style="margin-left:6px">${esc(a.deal_title)}</span>` : ''}<span class="muted" style="font-size:var(--fs-sm)">${a.logged_by_name ? esc(tf('dv_by_name', { name: a.logged_by_name })) : ''}</span><span class="muted" style="margin-left:auto;font-size:var(--fs-sm)" title="${esc(dvWhen(a.created_at))}">${esc(dvAgoHours(a.created_at))}</span>
       <span class="dd-tl-actions">${dvMeetingButtons(a)}<button class="iconbtn dd-ibtn" data-act="act-edit" data-id="${a.id}" aria-label="${esc(t('edit_entry'))}">${icon('pencil')}</button><button class="iconbtn dd-ibtn" data-act="act-del" data-id="${a.id}" aria-label="${esc(t('delete_entry'))}">${icon('trash')}</button></span></div>
       ${editing ? `<div class="dd-editor"><textarea class="textarea dv-grow" id="ct-aedit" data-esc rows="3" aria-label="${esc(t('edit_entry'))}">${esc(S.editText)}</textarea>
           <div class="row-between"><span class="row">${ntplButtonHtml('ct-aedit')}<span class="help">${esc(t('ctrl_enter_saves_esc_cancels'))}</span></span><span class="row">${dvSaveStateHtml('ct-astate', S.editSave)}<button class="btn btn-secondary btn-sm" type="button" data-act="act-cancel">${esc(t('btn_cancel'))}</button><button class="btn btn-primary btn-sm" type="button" data-act="act-save">${esc(t('btn_save'))}</button></span></div></div>`
-        : `<div class="tl-text dd-pre" data-note="${a.id}" title="${esc(t('click_to_edit'))}">${dvActPreviewHtml(a.content)}</div>${dvNoteMoreHtml(a)}${dvJoinRow(a)}`}</div></div>`;
+        : `<div class="tl-text dd-pre" data-note="${a.id}" title="${esc(t('click_to_edit'))}">${dvListPreviewHtml(a)}</div>${dvNoteMoreHtml(a)}${dvJoinRow(a)}`}</div></div>`;
   };
   const taskRow = x => { const done = x.status === dvDoneKey(), pr = DV_PRIO[x.priority] || DV_PRIO.medium, late = taskIsOverdue(x, done);
     return `<li class="list-item"><label class="check round"><input type="checkbox" data-task-toggle="${x.id}" aria-label="${esc(done ? tf('dv_mark_not_done', { title: x.title }) : tf('dv_mark_done', { title: x.title }))}" ${done ? 'checked' : ''}></label>
@@ -1374,12 +1399,12 @@ async function openContactDetail(id, opts = {}) {
         ${open.length ? `<ul class="list" style="margin:0 -18px">${open.map(taskRow).join('')}</ul>` : `<div class="muted">${esc(tf('dv_no_open_tasks_for', { noun: one }))}</div>`}</div>`;
   }
   function activityPanel() {
-    const d = S.draft, all = acts(), list = d.filter === 'all' ? all : all.filter(a => a.type === d.filter);
+    const d = S.draft, all = acts(), list = d.filter === 'all' ? all : all.filter(a => dvKindOf(a) === d.filter);
     return `<form class="ct-compose" id="ct-compose" novalidate aria-label="${esc(t('dv_log_activity'))}">
         <div class="seg" role="group" aria-label="${esc(t('dv_activity_type'))}">${DV_ACT_TYPES.map(x => `<button type="button" data-atype="${x.id}" aria-pressed="${d.type === x.id}">${icon(x.icon, 'ic-sm')}${esc(t(x.label))}</button>`).join('')}</div>
         <div class="field"><textarea class="textarea" id="ct-atext" aria-label="${esc(t('dv_activity_details'))}" placeholder="${esc(d.type === 'note' ? tf('dv_ph_note_about', { name: S.c.name.split(' ')[0] }) : t('dv_ph_discussed'))}" ${d.err ? 'aria-invalid="true"' : ''}>${esc(d.text)}</textarea><div class="error-text" id="ct-aerr" ${d.err ? '' : 'hidden'}>${esc(t('act_err_text'))}</div></div>
         <div class="ct-compose-foot"><span class="help">${esc(t('dv_ctrl_enter'))}</span><span class="row">${ntplButtonHtml('ct-atext')}<button class="btn btn-primary btn-sm" type="submit">${esc(t(dvTypeOf(d.type).verb))}</button></span></div></form>
-      <div class="ct-tl-head"><div class="section-title" style="margin:0">${esc(t('dv_activity_timeline'))}</div><select class="select select-sm" id="ct-afilter" aria-label="${esc(t('dv_filter_activity'))}">${[['all', t('dv_all_types')], ...DV_ACT_TYPES.map(x => [x.id, t('dv_filter_' + x.id)])].map(o => `<option value="${o[0]}" ${d.filter === o[0] ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></div>
+      <div class="ct-tl-head"><div class="section-title" style="margin:0">${esc(t('dv_activity_timeline'))}</div><select class="select select-sm" id="ct-afilter" aria-label="${esc(t('dv_filter_activity'))}">${[['all', t('dv_all_types')], ...dvFilterTypes(all, d.filter).map(x => [x.id, t('dv_filter_' + x.id)])].map(o => `<option value="${o[0]}" ${d.filter === o[0] ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select></div>
       ${list.length ? `<div class="timeline">${list.map(actItem).join('')}</div>` : dvEmpty('activity', all.length ? t('dv_no_activity_type') : t('dv_no_activity_yet'), all.length ? t('dv_choose_type_above') : t('dv_log_to_start_contact'))}`;
   }
   function dealsPanel() {

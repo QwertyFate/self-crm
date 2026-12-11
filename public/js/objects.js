@@ -580,6 +580,11 @@ function resetActivitiesUI() {
   activityCompose = { type: 'note', text: '', deal: '', contact: '', err: '' };
 }
 const ACT_TYPES = ['note', 'call', 'email', 'whatsapp', 'meeting'];   // meeting: a Cal.com booking, or a meeting logged by hand (2026-10-13)
+// What is shown and filtered: the types above, and "HubSpot" (an entry of the HubSpot sync, stored as a note —
+// dvKindOf in detail-views.js, HUBSPOT_CHANGES Part 7) only while one is listed or it is the filter chosen. The
+// compose box logs ACT_TYPES only. A type's icon is its own name, HubSpot's the HubSpot tab's arrows.
+function actShownTypes() { return activitiesUI.type === 'hubspot' || activities.some(a => dvKindOf(a) === 'hubspot') ? [...ACT_TYPES, 'hubspot'] : ACT_TYPES; }
+function actIcon(ty) { return ty === 'hubspot' ? 'refresh' : ty; }
 const ACT_PERIODS = ['all', 'today', '7d', '30d'];
 
 function actLocale() { return currentLang === 'de' ? 'de-DE' : 'en-GB'; }
@@ -621,14 +626,14 @@ function activityDealOptions() {
 function visibleActivities(skip) {
   const q = activitiesUI.q.trim().toLowerCase();
   return activities.filter(a => {
-    if (skip !== 'type' && activitiesUI.type && a.type !== activitiesUI.type) return false;
+    if (skip !== 'type' && activitiesUI.type && dvKindOf(a) !== activitiesUI.type) return false;
     if (skip !== 'by' && activitiesUI.by != null && a.created_by !== activitiesUI.by) return false;
     if (activitiesUI.period && activitiesUI.period !== 'all') {
       const n = actDayDiff(a);
       if (activitiesUI.period === 'today' ? n !== 0 : activitiesUI.period === '7d' ? n > 6 : n > 29) return false;
     }
     // search the visible text (not stored <br>/entities), the type label, the contact and their company, the deal and the author
-    if (q && !`${dvActText(a.content)} ${t('act_' + a.type)} ${a.contact_name || ''} ${actContactOf(a)?.company || ''} ${a.deal_title || ''} ${a.logged_by_name || ''}`.toLowerCase().includes(q)) return false;
+    if (q && !`${dvActText(a.content)} ${t('act_' + dvKindOf(a))} ${a.contact_name || ''} ${actContactOf(a)?.company || ''} ${a.deal_title || ''} ${a.logged_by_name || ''}`.toLowerCase().includes(q)) return false;
     return true;
   });
 }
@@ -661,7 +666,7 @@ function activitiesChip(key) {
   return `<button class="chip ${on ? 'on' : ''}" type="button" id="activities-chip-${key}" onclick="openActivitiesChip(this,'${key}')" aria-haspopup="menu">${esc(t('chip_' + (key === 'by' ? 'person' : key)))}${on ? ': ' + esc(txt) : ''}${icon('chevron-down', 'ic-sm')}</button>`;
 }
 function openActivitiesChip(anchor, key) {
-  const opts = key === 'type' ? ACT_TYPES.map(v => ({ value: v, label: t('act_' + v), icon: v }))
+  const opts = key === 'type' ? actShownTypes().map(v => ({ value: v, label: t('act_' + v), icon: actIcon(v) }))
     : key === 'deal' ? activityDeals.map(d => ({ value: d.id, label: d.title }))
     : key === 'period' ? ACT_PERIODS.map(p => ({ value: p, label: t('period_' + p) }))
     : members.map(m => ({ value: m.id, label: m.name }));
@@ -757,14 +762,14 @@ function renderActivitiesFeed() {
     return;
   }
   const row = a => {
-    const label = t('act_' + a.type);
+    const kind = dvKindOf(a), label = t('act_' + kind);
     const full = new Date(a.created_at).toLocaleString(actLocale(), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-    return `<div class="ac-row" data-aid="${a.id}"><span class="tl-ic ${a.type}" title="${esc(label)}">${icon(a.type)}</span>
-      <div style="min-width:0"><div class="ac-head"><b>${esc(label)}</b>${a.cancelled_at ? `<span class="badge badge-danger">${esc(t('act_cancelled'))}</span>` : ''}${a.source === 'calcom' ? `<span class="badge badge-outline" title="${esc(t('src_calcom'))}">${esc(t('src_calcom'))}</span>` : ''}${a.source === 'calendly' ? `<span class="badge badge-outline" title="${esc(t('src_calendly'))}">${esc(t('src_calendly'))}</span>` : ''}
+    return `<div class="ac-row" data-aid="${a.id}"><span class="tl-ic ${kind}" title="${esc(label)}">${icon(actIcon(kind))}</span>
+      <div style="min-width:0"><div class="ac-head"><b>${esc(label)}</b>${dvHubspotTagHtml(a)}${a.cancelled_at ? `<span class="badge badge-danger">${esc(t('act_cancelled'))}</span>` : ''}${a.source === 'calcom' ? `<span class="badge badge-outline" title="${esc(t('src_calcom'))}">${esc(t('src_calcom'))}</span>` : ''}${a.source === 'calendly' ? `<span class="badge badge-outline" title="${esc(t('src_calendly'))}">${esc(t('src_calendly'))}</span>` : ''}
         ${a.deal_id ? `<a href="#" class="ac-link" title="${esc(a.deal_title || '')}" onclick="event.preventDefault();openActivityDeal(${a.deal_id})">${icon('deals')}<span>${esc(a.deal_title || 'Deal')}</span></a>` : ''}
         ${a.contact_id ? `<a href="#" class="ac-link" title="${esc(actContactOf(a)?.company || '')}" onclick="event.preventDefault();openActivityContact(${a.contact_id})">${icon('users')}<span>${esc(a.contact_name || t('lbl_contact'))}</span></a>` : ''}
         <span class="ac-time" title="${esc(full)}">${esc(actAgo(a.created_at))}</span></div>
-        <div class="tl-text ac-text">${dvActPreviewHtml(a.content)}</div>${dvNoteMoreHtml(a, 'openActivityNote')}${dvJoinRow(a)}
+        <div class="tl-text ac-text">${dvListPreviewHtml(a)}</div>${dvNoteMoreHtml(a, 'openActivityNote')}${dvJoinRow(a)}
         <div class="ac-meta">${a.logged_by_name ? avatar(a.logged_by_name, 'sm') + `<span>${esc(a.logged_by_name)}</span><span class="ac-dot"></span>` : ''}<span>${esc(actTime(a.created_at))}</span></div></div>
       <button class="iconbtn kebab" type="button" onclick="openActivityKebab(this,${a.id})" aria-label="${esc(t('obj_actions_aria'))}" aria-haspopup="menu">${icon('ellipsis')}</button></div>`;
   };
@@ -781,7 +786,7 @@ function renderActivitiesRail() {
   const el = document.getElementById('activities-rail');
   if (!el) return;
   const vis = visibleActivities();
-  const byType = ACT_TYPES.map(ty => ({ ty, n: visibleActivities('type').filter(a => a.type === ty).length })), maxT = Math.max(1, ...byType.map(x => x.n));
+  const byType = actShownTypes().map(ty => ({ ty, n: visibleActivities('type').filter(a => dvKindOf(a) === ty).length })), maxT = Math.max(1, ...byType.map(x => x.n));
   const byPerson = members.map(m => ({ m, n: visibleActivities('by').filter(a => a.created_by === m.id).length })), maxP = Math.max(1, ...byPerson.map(x => x.n));
   const count = {}; vis.forEach(a => { if (a.deal_id) count[a.deal_id] = (count[a.deal_id] || 0) + 1; });
   const top = Object.entries(count).sort((x, y) => y[1] - x[1]).slice(0, 4);
@@ -793,7 +798,7 @@ function renderActivitiesRail() {
     return `<a class="ac-deal-row" href="#" onclick="event.preventDefault();openActivityDeal(${+id})"><span class="grow"><span class="truncate" style="display:block;font-weight:600">${esc(title)}</span>${sub ? `<span class="muted">${esc(sub)}</span>` : ''}</span><span class="n">${n}</span></a>`;
   };
   el.innerHTML = `<section class="card" aria-label="${esc(t('rail_by_type'))}"><div class="card-header"><h2 class="card-title">${esc(t('rail_by_type'))}</h2><span class="muted">${esc(actPlural(vis.length))}</span></div><div class="card-body">
-      ${byType.map(({ ty, n }) => `<button class="ac-stat" type="button" data-stat-type="${ty}" aria-pressed="${activitiesUI.type === ty}" onclick="toggleActivitiesStat('type','${ty}')"><span class="tl-ic ${ty} ac-ic">${icon(ty)}</span><span><span class="nm">${esc(t('act_' + ty))}</span>${bar(n, maxT)}</span><span class="n">${n}</span></button>`).join('')}</div></section>
+      ${byType.map(({ ty, n }) => `<button class="ac-stat" type="button" data-stat-type="${ty}" aria-pressed="${activitiesUI.type === ty}" onclick="toggleActivitiesStat('type','${ty}')"><span class="tl-ic ${ty} ac-ic">${icon(actIcon(ty))}</span><span><span class="nm">${esc(t('act_' + ty))}</span>${bar(n, maxT)}</span><span class="n">${n}</span></button>`).join('')}</div></section>
     <section class="card" aria-label="${esc(t('rail_by_person'))}"><div class="card-header"><h2 class="card-title">${esc(t('rail_by_person'))}</h2></div><div class="card-body">
       ${byPerson.map(({ m, n }) => `<button class="ac-stat" type="button" data-stat-by="${m.id}" aria-pressed="${activitiesUI.by === m.id}" onclick="toggleActivitiesStat('by',${m.id})">${avatar(m.name, 'sm')}<span><span class="nm">${esc(m.name)}</span>${bar(n, maxP)}</span><span class="n">${n}</span></button>`).join('')}</div></section>
     <section class="card" aria-label="${esc(t('rail_top_deals'))}"><div class="card-header"><h2 class="card-title">${esc(t('rail_top_deals'))}</h2></div><div class="card-body">
@@ -845,7 +850,7 @@ function exportActivitiesCsv() {
   const rows = visibleActivities();
   const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const head = [t('lbl_type'), t('chip_person'), t('lbl_deal'), t('lbl_contact'), t('obj_csv_date'), t('obj_csv_text')];
-  const lines = rows.map(a => [t('act_' + a.type), a.logged_by_name || '', a.deal_title || '', a.contact_name || '', a.created_at ? new Date(a.created_at).toISOString() : '', dvActText(a.content)].map(q).join(','));
+  const lines = rows.map(a => [t('act_' + dvKindOf(a)), a.logged_by_name || '', a.deal_title || '', a.contact_name || '', a.created_at ? new Date(a.created_at).toISOString() : '', dvActText(a.content)].map(q).join(','));
   const csv = [head.map(q).join(','), ...lines].join('\r\n');
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' }));

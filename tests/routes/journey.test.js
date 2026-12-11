@@ -1578,7 +1578,7 @@ describe('wiring', () => {
     assert.match(db, /ALTER TABLE journey_log DROP CONSTRAINT IF EXISTS journey_log_flow_id_fkey`\);\s+await pool\.query\(`ALTER TABLE journey_log ADD CONSTRAINT journey_log_flow_id_fkey FOREIGN KEY \(flow_id\) REFERENCES journey_flows\(id\) ON DELETE SET NULL`\);/);
     for (const add of ['journey_flows ADD COLUMN IF NOT EXISTS active       BOOLEAN NOT NULL DEFAULT false', 'journey_flows ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ', 'journey_nodes ADD COLUMN IF NOT EXISTS x INTEGER',
       'journey_nodes ADD COLUMN IF NOT EXISTS y INTEGER', 'contacts ADD COLUMN IF NOT EXISTS journey_opt_out BOOLEAN NOT NULL DEFAULT false']) assert.ok(db.includes(`ALTER TABLE ${add}`), add);
-    assert.match(db, /activities_source_check CHECK\(source IN \('user','engine','calcom','notetaker','fonio','calendly','journey'\)\)/);
+    assert.match(db, /activities_source_check CHECK\(source IN \('user','engine','calcom','notetaker','fonio','calendly','journey','hubspot'\)\)/);
     assert.match(db, /fonio_calls_trigger_check CHECK \(trigger IN \('deal_manual','deal_webhook','follow_up','callback','journey','manual'\)\)/);
     assert.doesNotMatch(db, /CREATE TABLE IF NOT EXISTS journey_steps/);
   });

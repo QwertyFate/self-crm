@@ -28,7 +28,8 @@ const ACTIONS = JSON.parse(/const ACTIONS = (\[[^\]]+\]);/.exec(journey)[1].repl
 const [MAX_FLOWS, MAX_NODES, MAX_NAME, MAX_TITLE, MAX_BODY] = /const MAX_FLOWS = (\d+), MAX_NODES = (\d+), MAX_NAME = (\d+), MAX_TITLE = (\d+), MAX_BODY = (\d+), MAX_WAIT = 365 \* 24 \* 60,/.exec(journey).slice(1).map(Number);
 const MAX_WAIT = 365 * 24 * 60;
 // a value each setting takes, to ask the real checks which settings they insist on
-const SAMPLE = { webhook_ids: [1], stage_id: 1, min_urgency: 2, field_key: 'budget', value: 'ja', doc_type: triggers.DOC_TYPES[0], result: triggers.RESULTS[0], results: [triggers.RESULTS[0]], hours: 2, days: 3, offset_days: 1, weekdays: [1], at: '09:00', flow_id: 2 };
+const SAMPLE = { how: 'both', hs_pipeline: 'default', webhook_ids: [1], stage_id: 1, min_urgency: 2, field_key: 'budget', value: 'ja', doc_type: triggers.DOC_TYPES[0], result: triggers.RESULTS[0], results: [triggers.RESULTS[0]], hours: 2, days: 3, offset_days: 1, weekdays: [1], at: '09:00', flow_id: 2, connection_id: 3 };
+const NEEDS = { connection_id: ['hs_pipeline'] };   // a setting → the settings that are only taken together with it
 const sampleOf = uses => Object.fromEntries(uses.map(u => { assert.ok(Object.hasOwn(SAMPLE, u), `a setting this test has no sample for: ${u} — give it one, and the reference its line`); return [u, SAMPLE[u]]; }));
 const without = (o, k) => Object.fromEntries(Object.entries(o).filter(([key]) => key !== k));
 
@@ -53,7 +54,7 @@ describe('every start, with the settings the real check takes', () => {
   const starts = entries(sections.Starts);
   test('each start of the CRM is named, and nothing that is none', () => {
     assert.deepEqual(Object.keys(starts).sort(), Object.keys(triggers.TRIGGERS).sort());
-    assert.equal(Object.keys(triggers.TRIGGERS).length, 30);
+    assert.equal(Object.keys(triggers.TRIGGERS).length, 33);
   });
   test('each of a start\'s settings is named — as required where the check refuses a start without it, as optional where it does not', () => {
     for (const [key, { uses }] of Object.entries(triggers.TRIGGERS)) {
@@ -62,7 +63,8 @@ describe('every start, with the settings the real check takes', () => {
       if (!uses.length) { assert.match(starts[key], /No settings\.$/, key); continue; }
       assert.match(starts[key], / Settings: /, key);
       for (const u of uses) {
-        const required = !!triggers.checkStart(without(full, u)).code;
+        // a setting that only goes with another (a HubSpot pipeline with its account, Part 5) leaves with it: the other is not "required" for that
+        const required = !!triggers.checkStart((NEEDS[u] || []).reduce(without, without(full, u))).code;
         assert.match(starts[key], new RegExp(`\\b${u} \\(${required ? 'required' : 'optional'}\\b`), `${key}.${u} is ${required ? 'required' : 'optional'}`);
       }
       // and no setting is promised that the start does not take
@@ -173,10 +175,10 @@ describe('every If / else question and every comparison', () => {
   const asks = entries(sections.Questions), ops = entries(sections['Comparing a field']);
   // one of each question that the real check takes, written from what the reference says it needs
   const GOOD = { stage: { stage_ids: [1] }, meeting: {}, answered: {}, opt_out: {}, has_email: {}, has_phone: {}, assigned: {}, urgency: { min_urgency: 2 }, field: { field_key: 'budget' }, contact_field: { field_key: 'herkunft' },
-    deal_owner: { op: 'is', user_ids: [1] }, contact_owner: { op: 'is_not', user_ids: [1] }, deal_age: { op: 'older', minutes: 60 }, contact_age: { op: 'before', date: '2027-03-31' } };
+    deal_owner: { op: 'is', user_ids: [1] }, contact_owner: { op: 'is_not', user_ids: [1] }, deal_age: { op: 'older', minutes: 60 }, contact_age: { op: 'before', date: '2027-03-31' }, hubspot: {} };
   test('each question of the CRM is named, and nothing that is none', () => {
     assert.deepEqual(Object.keys(asks).sort(), [...branch.TESTS].sort());
-    assert.equal(branch.TESTS.length, 14);
+    assert.equal(branch.TESTS.length, 15);
     assert.deepEqual(Object.keys(GOOD).sort(), [...branch.TESTS].sort(), 'a question added to the CRM needs its sample here, and its line in the reference');
   });
   test('each question takes what the reference says it needs — and is refused without it', () => {
@@ -369,5 +371,32 @@ describe('the whole text: who the assistant is, and that it cannot do more than 
     const shouted = (prompt.SYSTEM.match(/\b[A-Z]{4,}\b/g) || []).filter(w => !['EVERY', 'YYYY', 'HTML'].includes(w));
     assert.deepEqual(shouted, []);
     assert.doesNotMatch(prompt.SYSTEM, /\b(MUST|NEVER|ALWAYS|IMPORTANT|CRITICAL)\b/);
+  });
+});
+
+// HUBSPOT_CHANGES Part 4: the start and the question that name a HubSpot account. The assistant cannot read the
+// accounts (workspace_hubspot is withheld: it holds a key), so the reference tells it to leave the account out.
+describe('the HubSpot start and question in the reference', () => {
+  test('the start: what it takes in, its one optional setting, and that the assistant cannot know the accounts', () => {
+    const start = entries(sections.Starts).hubspot_deal;
+    // Part 5: what counts (`how`), the account, and one pipeline of it
+    assert.match(start, /^a deal came from HubSpot\. Settings: how \(optional, one of made, linked, both: made — the HubSpot sync created the deal here, linked — it linked a HubSpot deal to a deal that was here, both — either; left out: made\), connection_id \(optional, the id of one of the workspace's HubSpot accounts; left out: any of them\), hs_pipeline \(optional, HubSpot's id of one pipeline of that account, only together with connection_id\)\./);
+    assert.match(start, /leave connection_id and hs_pipeline out unless the admin gives you the ids/);
+    assert.deepEqual(triggers.HUBSPOT_HOW, ['made', 'linked', 'both'], 'the three words the reference names');
+    assert.deepEqual(triggers.checkStart({ trigger: 'hubspot_deal' }).config.connection_id, undefined, 'left out: any account');
+  });
+  test('the question: any account, or one — and it needs nothing more', () => {
+    const ask = entries(sections.Questions).hubspot;
+    assert.match(ask, /the deal came from HubSpot \(its sync created or linked it\)\. connection_id .* may be given to mean that account only, and with it hs_pipeline .* to mean that pipeline only; leave both out unless the admin gives you the ids\. Needs nothing more\.$/);
+    assert.deepEqual(branch.checkBranch({ test: 'hubspot' }).config, { test: 'hubspot' });
+  });
+});
+
+// HUBSPOT_CHANGES Part 5: two more HubSpot starts in the reference
+describe('the HubSpot stage and note starts in the reference', () => {
+  test('each says what starts it, with the account and the pipeline as optional settings', () => {
+    const all = entries(sections.Starts);
+    assert.match(all.hubspot_stage, /^HubSpot changed the stage of a deal the HubSpot sync follows \(whether the deal moved here or only got a note\)\. Settings: connection_id \(optional, as for hubspot_deal\), hs_pipeline \(optional, as for hubspot_deal\)\.$/);
+    assert.match(all.hubspot_note, /^a note from HubSpot was written on a deal here \(new, or a note edited in HubSpot\)\. Settings: connection_id \(optional, as for hubspot_deal\), hs_pipeline \(optional, as for hubspot_deal\)\.$/);
   });
 });

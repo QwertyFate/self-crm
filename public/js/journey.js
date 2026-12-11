@@ -103,7 +103,7 @@ const JOURNEY_MAX_NAME = 80, JOURNEY_MAX_TITLE = 120, JOURNEY_MAX_TEXT = 20000, 
 const JOURNEY_BOX_W = 300, JOURNEY_PAD = 40, JOURNEY_STEP_Y = 150, JOURNEY_MAX_PLACE = 20000;   // the board: a box's width, the room around, the chain's rhythm
 // The route's refusal codes as sentences.
 const JOURNEY_ERRORS = { forbidden: 'jr_err_forbidden', name: 'jr_err_name', limit: 'jr_err_limit', nodes_limit: 'jr_err_nodes_limit', after: 'jr_err_after', kind: 'jr_err_kind', title: 'jr_err_title',
-  body: 'jr_err_body', wait: 'jr_err_wait', until: 'jr_err_until', branch: 'jr_err_branch', router: 'jr_err_router', stage: 'jr_err_stage', user: 'jr_err_user', webhooks: 'jr_err_webhooks', start: 'jr_err_start', field: 'jr_err_field', pipeline: 'jr_err_pipeline', flow: 'jr_err_flow', loop: 'jr_err_loop',
+  body: 'jr_err_body', wait: 'jr_err_wait', until: 'jr_err_until', branch: 'jr_err_branch', router: 'jr_err_router', stage: 'jr_err_stage', user: 'jr_err_user', hubspot: 'jr_err_hubspot', webhooks: 'jr_err_webhooks', start: 'jr_err_start', field: 'jr_err_field', pipeline: 'jr_err_pipeline', flow: 'jr_err_flow', loop: 'jr_err_loop',
   start_fixed: 'jr_err_start_fixed', active: 'jr_start_locked', inactive: 'jr_err_inactive',
   deal: 'jr_err_deal', place: 'jr_err_place', line: 'jr_err_line', not_email: 'jr_err_generic', not_connected: 'jm_err_not_connected', no_address: 'jm_err_no_address', gone: 'jm_err_gone',
   rejected: 'jm_err_rejected', unreachable: 'jm_err_unreachable', paused: 'jm_err_paused', not_found: 'jr_err_gone', history: 'jh_err_query' };

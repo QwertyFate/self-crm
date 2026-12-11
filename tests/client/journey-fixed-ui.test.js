@@ -47,9 +47,9 @@ const extra = [
   ...PAGE_FNS.map(n => sliceFn(page, n, 'journey.js')),
   ...PICK_FNS.map(n => sliceFn(pickJs, n, 'journey-pick.js')),
   ...['JOURNEY_TRIGGERS', 'JOURNEY_RESULT_KEYS', 'JOURNEY_DOC_KEYS', 'JOURNEY_URGENCY_KEYS', 'JOURNEY_DAY_KEYS', 'JOURNEY_STOP_ON_KEYS'].map(n => sliceConst('public/js/journey-start.js', n)),
-  'let journeyDealFields = [], journeyContactFields = [];',
+  'let journeyDealFields = [], journeyContactFields = [], journeyHubspot = [];',
   ...['journeyStartUses', 'journeyStartHours', 'journeyStartDays'].map(n => startJs.match(new RegExp(`^const ${n} = .*$`, 'm'))[0]),
-  ...['journeyStartFields', 'journeyStartLines'].map(n => sliceFn(startJs, n, 'journey-start.js')),
+  ...['journeyStartFields', 'journeyStartLines', 'journeyHubspotOptions', 'journeyHubspotName'].map(n => sliceFn(startJs, n, 'journey-start.js')),
   `const __log = [];
    let __answers = {}, __throw = false;
    const __els = {};

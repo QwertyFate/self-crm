@@ -375,7 +375,7 @@ describe('how it is built', () => {
     const engine = read('utils/journey-run.js');
     const one = engine.slice(engine.indexOf('async function runOne('), engine.indexOf('// ── taking deals in'));
     assert.match(one, /d\.stage_id, d\.contact_id, d\.assigned_to, d\.urgency, d\.custom_data AS deal_data,/);
-    assert.match(one, /c\.journey_opt_out,\s+c\.custom_data AS contact_data, c\.onboarding_status, c\.assigned_to AS contact_assigned_to, c\.created_at AS contact_created_at\s+FROM journey_runs r/);
+    assert.match(one, /c\.journey_opt_out,\s+c\.custom_data AS contact_data, c\.onboarding_status, c\.assigned_to AS contact_assigned_to, c\.created_at AS contact_created_at,\s+\(SELECT array_agg\(l\.connection_id\) FROM hubspot_deals l WHERE l\.deal_id = d\.id\) AS hubspot_connections,\s+\(SELECT jsonb_agg\(jsonb_build_object\('c', l\.connection_id, 'p', l\.seen->>'pipeline'\)\) FROM hubspot_deals l WHERE l\.deal_id = d\.id\) AS hubspot_links\s+FROM journey_runs r/, 'and the HubSpot accounts the deal came through (HUBSPOT_CHANGES Part 4), each with its HubSpot pipeline (Part 5)');
     assert.match(one, /SELECT r\.id, r\.workspace_id, r\.flow_id, r\.deal_id, r\.node_id, r\.started_at,/);
     assert.match(engine, /async function stopReason\(pool, x, now = new Date\(\)\) \{/);
   });

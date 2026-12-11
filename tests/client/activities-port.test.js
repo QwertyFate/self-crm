@@ -53,14 +53,16 @@ const STUBS = `
   async function ensureMembers() {} async function ensureContacts() {}
   function __html(id) { return __el(id).innerHTML; } function __state() { return { calls: __calls, toasts: __toasts, menus: __menus, opened: __opened, focused: __focused, blobs: __blobs, els: __els }; } function __setConfirm(v) { __confirm = v; } function __act() { return { activities, activityDeals }; }
 `;
+// HUBSPOT_CHANGES Part 7: an entry of the HubSpot sync is a type of its own on this page — the real helpers of detail-views.js
+const HUBSPOT_FNS = ['dvKindOf', 'dvHubspotParts', 'dvHubspotTagHtml', 'dvListPreviewHtml'].map(n => sliceFn(read('public/js/detail-views.js'), n, 'detail-views.js')).join('\n');
 const FNS = ['loadActivities', 'visibleActivities', 'activitiesAnyFilter', 'renderActivities', 'renderActivitiesToolbar', 'activitiesChip', 'openActivitiesChip', 'onActivitiesSearch', 'clearActivitiesFilters',
   'renderActivityCompose', 'setActivityComposeType', 'activityComposeClearError', 'onActivityComposeInput', 'onActivityComposeDeal', 'onActivityComposeContact', 'onActivityComposeKey', 'focusActivityCompose', 'submitActivityCompose',
   'renderActivitiesFeed', 'renderActivitiesRail', 'toggleActivitiesStat', 'openActivityKebab', 'deleteActivity', 'exportActivitiesCsv',
-  'actLocale', 'actStartOfDay', 'actDayDiff', 'actDayLabel', 'actAgo', 'actTime', 'actPlural', 'actContactOf', 'activityDetailOpts', 'openActivityDeal', 'openActivityContact', 'activityDealOptions', 'supplierWord'];
+  'actShownTypes', 'actIcon', 'actLocale', 'actStartOfDay', 'actDayDiff', 'actDayLabel', 'actAgo', 'actTime', 'actPlural', 'actContactOf', 'activityDetailOpts', 'openActivityDeal', 'openActivityContact', 'activityDealOptions', 'supplierWord'];
 function sandbox() {
   const F = loadFns('public/js/objects.js', FNS, {
     state: { activities: [], activitiesUI: { q: '', type: null, by: null, deal: null, period: 'all' }, activityDeals: [], activityDealList: [], activityCompose: { type: 'note', text: '', deal: '', contact: '', err: '' }, members: [], contacts: [], activityContactList: [], currentWorkspace: null, activitiesSearchTimer: null, activitiesLoadSeq: 0 },
-    extra: STUBS + sliceConst('public/js/objects.js', 'ACT_TYPES') + sliceConst('public/js/objects.js', 'ACT_PERIODS'),
+    extra: STUBS + sliceConst('public/js/objects.js', 'ACT_TYPES') + sliceConst('public/js/objects.js', 'ACT_PERIODS') + HUBSPOT_FNS,
     expose: ['__html', '__state', '__setConfirm', '__setPageActive', '__act', '__deferGets', '__resolveGet'],
   });
   return F;
@@ -532,5 +534,76 @@ describe('Part 39: refresh after a pop-up, supplier label, company search', () =
     assert.deepEqual(F.visibleActivities().map(a => a.id), [2]);
     F.__set('activitiesUI', { q: 'berg bau', type: null, by: null, deal: null, period: 'all' });
     assert.deepEqual(F.visibleActivities().map(a => a.id), [1, 4]);
+  });
+});
+
+// HUBSPOT_CHANGES Part 7: what the HubSpot sync writes is stored as a note with source 'hubspot'; on this page it is a
+// type of its own, "HubSpot" — with the account as a tag and the text without "HubSpot · <account>: ".
+describe('HubSpot entries: a type of their own (HUBSPOT_CHANGES Part 7)', () => {
+  const rail = (F) => { F.renderActivitiesRail(); return F.__html('activities-rail'); };
+  const hs = (id, text, extra = {}) => ({ id, type: 'note', source: 'hubspot', content: `HubSpot · Sales: ${text}`, contact_id: 10, contact_name: 'Anna Berg', deal_id: 5, deal_title: 'Haus Köln', created_by: null, logged_by_name: null, created_at: iso(3 * H), ...extra });
+  test('a row: the HubSpot icon and label, the account as a tag, the text without its prefix, no author', () => {
+    const F = sandbox();
+    F.__set('activities', [hs(9, 'Stage: Qualified → Proposal — moved to "Angebot"')]);
+    F.renderActivitiesFeed();
+    const h = F.__html('activities-list');
+    assert.match(h, /<div class="ac-row" data-aid="9"><span class="tl-ic hubspot" title="act_hubspot"><i refresh><\/span>/);
+    assert.match(h, /<div class="ac-head"><b>act_hubspot<\/b><span class="badge badge-outline" title="act_hubspot_account">Sales<\/span>/);
+    assert.match(h, /<div class="tl-text ac-text">Stage: Qualified → Proposal — moved to "Angebot"<\/div>/);
+    assert.doesNotMatch(h, /act_note/, 'not a "Note" any more');
+    assert.match(h, /<div class="ac-meta"><span>\d\d:\d\d<\/span><\/div>/, 'nobody of the team wrote it');
+  });
+  test('a note of the team that happens to begin with "HubSpot · " stays a note, its text whole', () => {
+    const F = sandbox();
+    F.__set('activities', [{ ...hs(9, 'x'), source: 'user', created_by: 1, logged_by_name: 'Max' }]);
+    F.renderActivitiesFeed();
+    const h = F.__html('activities-list');
+    assert.match(h, /<span class="tl-ic note" title="act_note"><i note><\/span>/);
+    assert.match(h, /<div class="tl-text ac-text">HubSpot · Sales: x<\/div>/);
+    assert.doesNotMatch(h, /act_hubspot/);
+  });
+  test('the Type menu offers "HubSpot" (its icon the arrows) only while a HubSpot entry is listed; it shows those alone, "Note" none of them', () => {
+    const F = sandbox();
+    F.__set('activities', seed());
+    F.openActivitiesChip({}, 'type');
+    assert.deepEqual(F.__state().menus.pop().opts.map(o => o.value), [null, 'note', 'call', 'email', 'whatsapp', 'meeting'], 'none listed: no HubSpot');
+    F.__set('activities', [...seed(), hs(9, 'Amount: 1 → 2')]);
+    F.openActivitiesChip({}, 'type');
+    const ty = F.__state().menus.pop();
+    assert.deepEqual(ty.opts.map(o => o.value), [null, 'note', 'call', 'email', 'whatsapp', 'meeting', 'hubspot']);
+    assert.equal(ty.opts.at(-1).icon, 'refresh');
+    assert.equal(ty.opts.at(-1).label, 'act_hubspot');
+    ty.cb('hubspot');
+    assert.deepEqual(F.visibleActivities().map(a => a.id), [9]);
+    assert.match(F.__html('activities-toolbar'), /chip_type: act_hubspot/, 'the chip names it');
+    F.__set('activitiesUI', { q: '', type: 'note', by: null, deal: null, period: 'all' });
+    assert.deepEqual(F.visibleActivities().map(a => a.id), [1], 'Note: the team\'s notes only');
+    F.__set('activities', seed()); F.__set('activitiesUI', { q: '', type: 'hubspot', by: null, deal: null, period: 'all' });
+    F.openActivitiesChip({}, 'type');
+    assert.equal(F.__state().menus.pop().opts.at(-1).value, 'hubspot', 'the filter chosen stays offered when nothing matches it, so it can be seen and changed');
+  });
+  test('By type: a HubSpot row only while one is listed, counted apart from the notes', () => {
+    const F = sandbox();
+    F.__set('activities', seed());
+    assert.doesNotMatch(rail(F), /data-stat-type="hubspot"/);
+    F.__set('activities', [...seed(), hs(9, 'a'), hs(10, 'b')]);
+    const h = rail(F);
+    const stats = [...h.matchAll(/data-stat-type="(\w+)"[^>]*><span class="tl-ic (\w+) ac-ic"><i (\w+)><\/span><span><span class="nm">(act_\w+)<\/span>.*?<span class="n">(\d+)<\/span>/g)].map(m => m.slice(1));
+    assert.deepEqual(stats.map(s => [s[0], s[4]]), [['note', '1'], ['call', '1'], ['email', '1'], ['whatsapp', '1'], ['meeting', '0'], ['hubspot', '2']]);
+    assert.deepEqual(stats.at(-1), ['hubspot', 'hubspot', 'refresh', 'act_hubspot', '2']);
+  });
+  test('CSV: its type is "HubSpot"; the text whole, account included', () => {
+    const F = sandbox();
+    F.__set('activities', [hs(9, 'Stage: A → B')]);
+    F.exportActivitiesCsv();
+    const lines = F.__state().blobs.pop().text.split('\r\n');
+    assert.match(lines[1], /^"act_hubspot","","Haus Köln","Anna Berg","[^"]+","HubSpot · Sales: Stage: A → B"$/);
+  });
+  test('the compose box still logs the five types only', () => {
+    const F = sandbox();
+    F.__set('activities', [hs(9, 'a')]);
+    F.renderActivityCompose();
+    const h = Object.values(F.__state().els).map(e => e.innerHTML).join('');
+    assert.deepEqual([...h.matchAll(/data-ctype="(\w+)"/g)].map(m => m[1]), ['note', 'call', 'email', 'whatsapp', 'meeting']);
   });
 });

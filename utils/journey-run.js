@@ -382,13 +382,17 @@ async function runOne(pool, id, { now = new Date(), tell = {} } = {}) {
     `UPDATE journey_runs SET status = 'working', attempts = attempts + 1, updated_at = NOW() WHERE id = $1 AND status = 'waiting' RETURNING id, attempts`, [id]
   );
   if (!claimed) return null;   // another tick has it, or it was stopped meanwhile
+  // hubspot_connections: the HubSpot accounts the deal came through (hubspot_deals; the question 'hubspot', HUBSPOT_CHANGES Part 4);
+  // hubspot_links: each with the HubSpot pipeline the deal is in over there (the question's hs_pipeline, Part 5)
   const { rows: [x] } = await pool.query(
     `SELECT r.id, r.workspace_id, r.flow_id, r.deal_id, r.node_id, r.started_at, r.held, f.name AS flow_name, s.config AS start_config,
             n.kind, n.title, n.body, n.config, n.next_id, n.else_id, r.root_id, r.event_key,
             d.title AS deal_title, d.stage_id, d.contact_id, d.assigned_to, d.urgency, d.custom_data AS deal_data, d.created_at AS deal_created_at,
             d.value AS deal_value, ps.name AS stage_name, p.name AS pipeline_name, u.name AS owner_name, u.email AS owner_email, w.name AS workspace_name,
             c.name AS contact_name, c.email AS contact_email, c.company AS contact_company, c.phone AS contact_phone, c.journey_opt_out,
-            c.custom_data AS contact_data, c.onboarding_status, c.assigned_to AS contact_assigned_to, c.created_at AS contact_created_at
+            c.custom_data AS contact_data, c.onboarding_status, c.assigned_to AS contact_assigned_to, c.created_at AS contact_created_at,
+            (SELECT array_agg(l.connection_id) FROM hubspot_deals l WHERE l.deal_id = d.id) AS hubspot_connections,
+            (SELECT jsonb_agg(jsonb_build_object('c', l.connection_id, 'p', l.seen->>'pipeline')) FROM hubspot_deals l WHERE l.deal_id = d.id) AS hubspot_links
        FROM journey_runs r
        JOIN journey_flows f ON f.id = r.flow_id
        JOIN deals d ON d.id = r.deal_id

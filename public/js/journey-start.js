@@ -70,6 +70,9 @@ const JOURNEY_TRIGGERS = {
   assigned:          { cat: 'deals',    uses: [],                                 title: 'jt_t_assigned',          hint: 'jt_h_assigned' },
   urgency:           { cat: 'deals',    uses: ['min_urgency'],                    title: 'jt_t_urgency',           hint: 'jt_h_urgency' },
   deal_field:        { cat: 'deals',    uses: ['field_key', 'value'],             title: 'jt_t_deal_field',        hint: 'jt_h_deal_field' },
+  hubspot_deal:      { cat: 'deals',    uses: ['connection_id', 'how', 'hs_pipeline'], title: 'jt_t_hubspot_deal', hint: 'jt_h_hubspot_deal' },
+  hubspot_stage:     { cat: 'deals',    uses: ['connection_id', 'hs_pipeline'],   title: 'jt_t_hubspot_stage',     hint: 'jt_h_hubspot_stage' },
+  hubspot_note:      { cat: 'deals',    uses: ['connection_id', 'hs_pipeline'],   title: 'jt_t_hubspot_note',      hint: 'jt_h_hubspot_note' },
   manual:            { cat: 'deals',    uses: [],                                 title: 'jt_t_manual',            hint: 'jt_h_manual' },
   contact_field:     { cat: 'contacts', uses: ['field_key', 'value'],             title: 'jt_t_contact_field',     hint: 'jt_h_contact_field' },
   contact_assigned:  { cat: 'contacts', uses: [],                                 title: 'jt_t_contact_assigned',  hint: 'jt_h_contact_assigned' },
@@ -126,13 +129,59 @@ const JOURNEY_STOP_PARTS = { endarrive: 'arrive', endleave: 'leave', endurgency:
 
 let journeyDealFields    = [];   // the workspace's deal fields: what "a deal field changes" and "a date is reached" choose from
 let journeyContactFields = [];   // … and its contact fields
+let journeyHubspot       = [];   // the workspace's HubSpot accounts ({ id, name, pipes }): what the HubSpot starts and the question "from HubSpot?" choose from
+// What "a deal arrives from HubSpot" counts (HUBSPOT_CHANGES Part 5): created here, linked to a deal that was here, or either
+const JOURNEY_HOW_KEYS = { made: 'jt_how_made', linked: 'jt_how_linked', both: 'jt_how_both' };
+const JOURNEY_HS_PIPELINE = /^[A-Za-z0-9_-]{1,64}$/;   // HubSpot's id of a pipeline, as the server takes it
 
-function resetJourneyStart() { journeyDealFields = []; journeyContactFields = []; }
-// Read with the page (journey.js loadJourney): the fields may have changed in Settings since they were last read.
+function resetJourneyStart() { journeyDealFields = []; journeyContactFields = []; journeyHubspot = []; }
+// Read with the page (journey.js loadJourney): the fields may have changed in Settings since they were last read,
+// and a HubSpot account may have been connected, renamed or disconnected (everyone may read that list).
 async function loadJourneyStart() {
-  const [deal, contact] = await Promise.all([journeySend(() => api.get('/api/deal-fields')), journeySend(() => api.get('/api/fields'))]);
+  const [deal, contact, hub] = await Promise.all([journeySend(() => api.get('/api/deal-fields')), journeySend(() => api.get('/api/fields')), journeySend(() => api.get('/api/integrations/hubspot'))]);
   journeyDealFields    = Array.isArray(deal) ? deal : [];
   journeyContactFields = Array.isArray(contact) ? contact : [];
+  journeyHubspot       = (hub && Array.isArray(hub.connections) ? hub.connections : []).filter(h => h && Number.isInteger(Number(h.id)) && Number(h.id) > 0).map(h => ({ id: Number(h.id), name: String(h.name || 'HubSpot'), pipes: journeyHubspotPipes(h) }));
+}
+// An account's connected pipelines (Part 5): every HubSpot pipeline of its pipeline_map, with HubSpot's name for it (as
+// the account last read its options) and the pipeline here it leads to — { id, label, ours }.
+function journeyHubspotPipes(h) {
+  const map = h && h.settings && h.settings.pipeline_map && typeof h.settings.pipeline_map === 'object' && !Array.isArray(h.settings.pipeline_map) ? h.settings.pipeline_map : {};
+  const named = h && h.options && Array.isArray(h.options.pipelines) ? h.options.pipelines : [];
+  const at = id => { const i = named.findIndex(p => p && String(p.id) === id); return i < 0 ? named.length : i; };   // in HubSpot's own order (an id like "777" would come first among an object's keys)
+  return Object.keys(map).filter(id => JOURNEY_HS_PIPELINE.test(id)).sort((a, b) => at(a) - at(b)).map(id => {
+    const o = named.find(p => p && String(p.id) === id), to = map[id] && typeof map[id] === 'object' ? Number(map[id].pipeline_id) : NaN;
+    return { id, label: o && o.label ? String(o.label) : id, ours: Number.isInteger(to) && to > 0 ? to : null };
+  });
+}
+// "Sales → Vertrieb": a connected HubSpot pipeline with the pipeline here it leads to.
+function journeyHubspotPipeLabel(p) {
+  const ours = journeyPipelines().find(x => x.id === p.ours);
+  return tf('jt_hspipe_pair', { hs: p.label, ours: ours ? ours.name : t('jt_l_hspipe_ours_gone') });
+}
+// The connected pipelines of one account as the lines of a list: "any" first. A pipeline that was chosen and is no
+// longer connected stays the chosen line, said to be gone — as an account does (journeyHubspotOptions).
+function journeyHubspotPipeOptions(account, chosen) {
+  const acc = journeyHubspot.find(h => String(h.id) === String(account)), pipes = acc && Array.isArray(acc.pipes) ? acc.pipes : [];
+  const gone = !!chosen && !pipes.some(p => p.id === String(chosen));
+  return journeyOption('', t('jt_opt_hspipe_any'), chosen) + pipes.map(p => journeyOption(p.id, journeyHubspotPipeLabel(p), chosen)).join('') + (gone ? journeyOption(chosen, t('jt_l_hspipe_gone'), chosen) : '');
+}
+// What a box says about the HubSpot pipeline it names: "Sales → Vertrieb", or null when the account no longer has it.
+function journeyHubspotPipeName(account, id) {
+  const acc = journeyHubspot.find(h => h.id === Number(account)), p = acc && Array.isArray(acc.pipes) ? acc.pipes.find(x => x.id === String(id)) : null;
+  return p ? journeyHubspotPipeLabel(p) : null;
+}
+// The HubSpot accounts as the lines of a list: "any" first, then each by the name the workspace gave it. An account
+// that was chosen and is no longer connected stays the chosen line, said to be gone: the window must not turn "only
+// that account" into "any account" by itself — saved so, the server refuses it and the person chooses.
+function journeyHubspotOptions(chosen, anyKey) {
+  const gone = chosen !== '' && chosen !== null && chosen !== undefined && !journeyHubspot.some(h => String(h.id) === String(chosen));
+  return journeyOption('', t(anyKey), chosen) + journeyHubspot.map(h => journeyOption(h.id, h.name, chosen)).join('') + (gone ? journeyOption(chosen, t('jt_l_hubspot_gone'), chosen) : '');
+}
+// What a box says about the HubSpot account it names: its name, "any", or that it is gone.
+function journeyHubspotName(id) {
+  const h = journeyHubspot.find(x => x.id === Number(id));
+  return h ? h.name : null;
 }
 
 const journeyStartUses = trigger => (Object.hasOwn(JOURNEY_TRIGGERS, trigger) ? JOURNEY_TRIGGERS[trigger].uses : []);
@@ -178,6 +227,11 @@ function journeyStartLines(node) {
     const other = journeyFlows.find(f => f.id === c.flow_id);
     lines.push(tf('jt_l_flow', { name: other ? other.name : t('jt_l_flow_gone') }));
   }
+  if (has('connection_id')) lines.push(c.connection_id === undefined || c.connection_id === null ? t('jt_opt_hubspot_any') : tf('jt_l_hubspot', { name: journeyHubspotName(c.connection_id) || t('jt_l_hubspot_gone') }));
+  if (has('hs_pipeline') && c.connection_id !== undefined && c.connection_id !== null) {   // a pipeline only with an account (Part 5)
+    lines.push(c.hs_pipeline ? tf('jt_l_hspipe', { name: journeyHubspotPipeName(c.connection_id, c.hs_pipeline) || t('jt_l_hspipe_gone') }) : t('jt_opt_hspipe_any'));
+  }
+  if (has('how')) lines.push(tf('jt_l_how', { how: t(JOURNEY_HOW_KEYS[Object.hasOwn(JOURNEY_HOW_KEYS, c.how) ? c.how : 'made']) }));   // saved without: what it did before Part 5
   if (c.pipeline_id) {
     const p = journeyPipelines().find(x => x.id === c.pipeline_id);
     if (p) lines.push(tf('jt_l_pipeline', { name: p.name }));
@@ -229,7 +283,10 @@ function journeyStartState(config) {
     from: Array.isArray(c.webhook_ids) ? 'some' : 'all', webhooks: Array.isArray(c.webhook_ids) ? [...c.webhook_ids].sort((a, b) => a - b) : [],
     stage: String(c.stage_id || ''), urgency: String(c.min_urgency || ''), field: c.trigger === 'contact_field' && c.base !== undefined && c.base !== null ? 'base ' + c.base : String(c.field_key || ''), value: String(c.value || ''), doc: String(c.doc_type || ''), result: String(c.result || ''),
     hours: String(c.hours || ''), days: String(c.days || ''), when: off < 0 ? 'before' : off > 0 ? 'after' : 'on', offset: off ? String(Math.abs(off)) : '', at: String(c.at || '09:00'),
-    weekdays: Array.isArray(c.weekdays) ? [...c.weekdays].sort((a, b) => a - b) : [], flow: String(c.flow_id || ''), pipeline: String(c.pipeline_id || ''),
+    weekdays: Array.isArray(c.weekdays) ? [...c.weekdays].sort((a, b) => a - b) : [], flow: String(c.flow_id || ''), hubspot: String(c.connection_id || ''), pipeline: String(c.pipeline_id || ''),
+    // HubSpot (Part 5): which pipeline of the account, and what "a deal arrives from HubSpot" counts — a start saved
+    // without `how` counted the deals made here; a new one is offered both
+    hspipe: typeof c.hs_pipeline === 'string' ? c.hs_pipeline : '', how: Object.hasOwn(JOURNEY_HOW_KEYS, c.how) ? c.how : known && c.trigger === 'hubspot_deal' ? 'made' : 'both',
     // where it ends: the rules that are ticked, in the list's order (a stage rule is ticked when the start names such
     // stages), the stages under each stage rule, and what the other rules were set to — each under the id its field has
     ends: [...(stop.length ? ['arrive'] : []), ...(stay.length ? ['leave'] : []), ...Object.keys(JOURNEY_STOP_ON_KEYS).filter(k => Array.isArray(c.stop_on) && c.stop_on.includes(k))],
@@ -252,6 +309,8 @@ function journeyStartShown(start, flowId) {
     stage: stageIds.some(id => String(id) === start.stage) ? start.stage : '',
     field: journeyStartFields(start.trigger).some(f => f.field_key === start.field) || (start.trigger === 'contact_field' && journeyBranchBase(start.field)) ? start.field : '',
     flow: otherFlow(start.flow) ? start.flow : '',
+    hubspot: /^[1-9]\d{0,9}$/.test(start.hubspot) ? start.hubspot : '',   // kept also when the account is gone: it stays chosen, said to be gone (journeyHubspotOptions)
+    hspipe: /^[1-9]\d{0,9}$/.test(start.hubspot) && JOURNEY_HS_PIPELINE.test(start.hspipe) ? start.hspipe : '',   // likewise a pipeline no longer connected
     pipeline: journeyPipelines().some(p => String(p.id) === start.pipeline) ? start.pipeline : '',
     arrive: start.arrive.filter(id => stageIds.includes(id)), leave: start.leave.filter(id => stageIds.includes(id)),
     endurgency: Object.hasOwn(JOURNEY_URGENCY_KEYS, start.endurgency) ? start.endurgency : '',
@@ -293,6 +352,9 @@ function journeyStartConfig(now) {
   if (has('weekdays')) { if (!now.weekdays.length) return { error: 'jt_err_weekdays', part: 'weekdays' }; config.weekdays = now.weekdays; }
   if (has('at')) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(now.at)) return { error: 'jt_err_at', part: 'at' }; config.at = now.at; }
   if (has('flow_id')) { if (!now.flow) return { error: 'jt_err_flow', part: 'flow' }; config.flow_id = Number(now.flow); }
+  if (has('connection_id') && now.hubspot) config.connection_id = Number(now.hubspot);   // none chosen: any HubSpot account
+  if (has('hs_pipeline') && now.hubspot && now.hspipe) config.hs_pipeline = now.hspipe;      // only with an account; none chosen: any pipeline of it
+  if (has('how')) config.how = Object.hasOwn(JOURNEY_HOW_KEYS, now.how) ? now.how : 'made';
   // where it ends, in the order of the window: a ticked rule needs what stands under it
   for (const rule of Object.keys(JOURNEY_STAGE_RULES)) {
     if (ends(rule) && !now[rule].length) return { error: 'jt_err_stop_stages', part: 'end' + rule };
@@ -416,7 +478,7 @@ function openJourneyStart(node) {
     const now = { trigger: el('trigger').value, from: el('from').value, webhooks: ids('[data-jr-wh]'),
       stage: el('stage').value, urgency: el('urgency').value, field: el('field').value, value: el('value').value.trim(), doc: el('doc').value, result: el('result').value,
       hours: el('hours').value.trim(), days: el('days').value.trim(), when: el('when').value, offset: el('when').value === 'on' ? '' : el('offset').value.trim(), at: el('at').value,
-      weekdays: ids('[data-jt-day]'), flow: el('flow').value, pipeline: el('pipeline').value, ends,
+      weekdays: ids('[data-jt-day]'), flow: el('flow').value, hubspot: el('hubspot').value, pipeline: el('pipeline').value, hspipe: el('hspipe').value, how: el('how').value, ends,
       arrive: under('arrive', 'arrive', () => ids('[data-jt-arrive]')), leave: under('leave', 'leave', () => ids('[data-jt-leave]')),
       endurgency: under('urgency', 'endurgency', () => el('endurgency').value), endfield: under('field', 'endfield', () => el('endfield').value), endvalue: under('field', 'endvalue', () => el('endvalue').value.trim()),
       endcfield: under('contact_field', 'endcfield', () => el('endcfield').value), endcvalue: under('contact_field', 'endcvalue', () => el('endcvalue').value.trim()),
@@ -450,6 +512,9 @@ function openJourneyStart(node) {
         ${field(`${fid}-w-at`, 'jt_f_at', `<input class="input jt-num" id="${fid}-at" type="time" value="${esc(start.at)}">`, 'jt_at_hint')}
         ${field(`${fid}-w-flow`, 'jt_f_flow', others.length ? `<select class="select" id="${fid}-flow">${journeyOption('', t('jt_opt_choose'), start.flow)}${others.map(f => journeyOption(f.id, f.name, start.flow)).join('')}</select>`
           : `<input type="hidden" id="${fid}-flow" value=""><p class="help">${esc(t('jt_no_flows'))}</p>`)}
+        ${field(`${fid}-w-hubspot`, 'jt_f_hubspot', `<select class="select" id="${fid}-hubspot">${journeyHubspotOptions(start.hubspot, 'jt_opt_hubspot_any')}</select>`, journeyHubspot.length ? 'jt_hubspot_hint' : 'jt_hubspot_none')}
+        ${field(`${fid}-w-hspipe`, 'jt_f_hspipe', `<select class="select" id="${fid}-hspipe">${journeyHubspotPipeOptions(start.hubspot, start.hspipe)}</select>`, 'jt_hspipe_hint')}
+        ${field(`${fid}-w-how`, 'jt_f_how', `<select class="select" id="${fid}-how">${Object.keys(JOURNEY_HOW_KEYS).map(k => journeyOption(k, t(JOURNEY_HOW_KEYS[k]), start.how)).join('')}</select>`, 'jt_how_hint')}
         ${field(`${fid}-w-pipeline`, 'jt_f_pipeline', `<select class="select" id="${fid}-pipeline">${journeyOption('', t('jt_opt_pipeline_all'), start.pipeline)}${journeyPipelines().map(p => journeyOption(p.id, p.name, start.pipeline)).join('')}</select>`)}
         <div class="field jt-endbox" id="${fid}-w-stop"><span class="label">${esc(t('jt_f_stop'))}</span>
           <p class="help">${esc(t('jt_f_stop_any'))}</p>
@@ -469,6 +534,7 @@ function openJourneyStart(node) {
       if (done(res, 'jr_saved')) journeyApply(res.flow);
     } });
   // only what belongs to the chosen start is shown; the chooser is drawn again with the open category and the chosen card
+  let pipesFor = start.hubspot;   // the account whose pipelines the pipeline list holds
   const sync = () => {
     // A start's settings stand under its card. While the cards of ANOTHER category are shown (a tab was pressed, no
     // card yet), they are put away: a deal field's Field and Value under the contact starts looked like theirs.
@@ -480,7 +546,11 @@ function openJourneyStart(node) {
     show('w-stage', uses.includes('stage_id')); show('w-urgency', uses.includes('min_urgency')); show('w-field', uses.includes('field_key')); show('w-value', uses.includes('value'));
     show('w-doc', uses.includes('doc_type')); show('w-result', uses.includes('result')); show('w-hours', uses.includes('hours')); show('w-days', uses.includes('days'));
     show('w-when', uses.includes('offset_days')); show('offset', w.el('when').value !== 'on'); show('w-weekdays', uses.includes('weekdays')); show('w-at', uses.includes('at'));
-    show('w-flow', uses.includes('flow_id')); show('w-pipeline', !!trigger); show('w-stop', !!trigger);
+    show('w-flow', uses.includes('flow_id')); show('w-hubspot', uses.includes('connection_id')); show('w-pipeline', !!trigger); show('w-stop', !!trigger);
+    // a HubSpot pipeline belongs to an account: its list is that account's, shown only once one is chosen (Part 5)
+    const account = w.el('hubspot').value;
+    if (account !== pipesFor) { pipesFor = account; w.el('hspipe').innerHTML = journeyHubspotPipeOptions(account, ''); w.el('hspipe').value = ''; }
+    show('w-hspipe', uses.includes('hs_pipeline') && !!account); show('w-how', uses.includes('how'));
     syncEnds();
   };
   // Where it ends, drawn from what the window holds now: the list of what is on, the tabs with their counts, the open

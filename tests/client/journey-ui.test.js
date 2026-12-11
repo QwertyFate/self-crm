@@ -51,9 +51,9 @@ const extra = [
   ...['JOURNEY_CATEGORIES', 'JOURNEY_CAT_KEYS', 'JOURNEY_CAT_ICONS', 'JOURNEY_TRIGGERS', 'JOURNEY_RESULT_KEYS', 'JOURNEY_DOC_KEYS', 'JOURNEY_URGENCY_KEYS', 'JOURNEY_DAY_KEYS', 'JOURNEY_START_MAX', 'JOURNEY_STOP_ON_KEYS',
     'JOURNEY_STAGE_RULES', 'JOURNEY_STOP_GROUPS', 'JOURNEY_STOP_HEADS', 'JOURNEY_STOP_USES', 'JOURNEY_STOP_ICONS', 'JOURNEY_STOP_TITLES', 'JOURNEY_STOP_HINTS', 'JOURNEY_STOP_PARTS'].map(n => sliceConst('public/js/journey-start.js', n)),
   'const JOURNEY_STOP_MAX = 20;',
-  'let journeyDealFields = [], journeyContactFields = [];',
+  'let journeyDealFields = [], journeyContactFields = [], journeyHubspot = [];',
   ...['journeyStartUses', 'journeyStartHours', 'journeyStartDays'].map(n => start.match(new RegExp(`^const ${n} = .*$`, 'm'))[0]),
-  ...['journeyStartFields', 'journeyStartLines', 'journeyStartChooserHtml', 'journeyStartFieldOptions', 'journeyStartState', 'journeyStartShown', 'journeyStartConfig', 'journeyStopGroup', 'journeyStopDetail', 'journeyStopSummaryHtml', 'journeyStopTabsHtml', 'journeyStopHtml', 'openJourneyStart'].map(n => sliceFn(start, n, 'journey-start.js')),
+  ...['journeyStartFields', 'journeyStartLines', 'journeyHubspotOptions', 'journeyHubspotName', 'journeyStartChooserHtml', 'journeyStartFieldOptions', 'journeyStartState', 'journeyStartShown', 'journeyStartConfig', 'journeyStopGroup', 'journeyStopDetail', 'journeyStopSummaryHtml', 'journeyStopTabsHtml', 'journeyStopHtml', 'openJourneyStart'].map(n => sliceFn(start, n, 'journey-start.js')),
   `const __log = [];
    let __answers = {}, __confirm = true, __unsaved = true, __throw = false, __checks = [];
    let journeyMail = null;

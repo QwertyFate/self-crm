@@ -27,8 +27,8 @@ const server = read('utils/fonio-calls.js') + read('routes/fonio.js');
 const both = k => k in dict.en && k in dict.de;
 
 describe('markup', () => {
-  test('the rail: a separator, then the fonio tab, the last one; its icon is a phone', () => {
-    assert.match(rail, /<div class="settings-tab-sep" aria-hidden="true"><\/div>\n\s*<button class="settings-tab" data-tab="fonio"\s+onclick="switchIntgTab\('fonio'\)"\s+data-i18n="intg_tab_fonio">fonio<\/button>\n\s*<\/nav>/);
+  test('the rail: a separator, then the fonio tab — the last one but for HubSpot\'s group (hubspot-ui.test.js); its icon is a phone', () => {
+    assert.match(rail, /<div class="settings-tab-sep" aria-hidden="true"><\/div>\n\s*<button class="settings-tab" data-tab="fonio"\s+onclick="switchIntgTab\('fonio'\)"\s+data-i18n="intg_tab_fonio">fonio<\/button>\n\s*(?:<div class="settings-tab-sep" aria-hidden="true"><\/div>\n\s*<button class="settings-tab" data-tab="hubspot"[^\n]*\n\s*)?<\/nav>/);
     assert.match(css, /^\.settings-tab\[data-tab="fonio"\]::before \{ --ico: url\("data:image\/svg\+xml;[^"]*M22 16\.9v3[^"]*"\); \}$/m);
   });
 

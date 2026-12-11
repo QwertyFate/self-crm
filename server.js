@@ -287,6 +287,7 @@ app.use('/api/integrations/calcom/receive', webhookIpLimiter, calcomTokenLimiter
 app.use('/api/integrations/fonio/receive', webhookIpLimiter, fonioLinkLimiter);
 app.use('/api/integrations/fonio', require('./routes/fonio'));   // fonio.ai calls a new deal's contact (FONIO_CHANGES); /receive is PUBLIC
 app.use('/api/integrations/calendly/receive', webhookIpLimiter, calcomTokenLimiter);   // Calendly's receiver: the same limits as Cal.com's, keyed by the path
+app.use('/api/integrations/hubspot', require('./routes/hubspot'));     // the workspace's HubSpot account, read only (HUBSPOT_CHANGES)
 app.use('/api/integrations/calendly', require('./routes/calendly'));   // the workspace's Calendly account (CALENDLY_CHANGES); /receive is PUBLIC
 app.use('/api/integrations',  integrations);
 // Email sync is on hold (2026-10-27, EMAIL_SYNC_CHANGES): the mailbox routes are not mounted, so nobody can start a
@@ -437,5 +438,10 @@ initDb()
     // (utils/backup-schedule.js, AUTO_BACKUP_CHANGES Part 1); the file is kept in a folder on THIS server's disk.
     // BACKUP_WORKER=0 disables it, e.g. on a developer's machine that runs against the same database.
     if (process.env.BACKUP_WORKER !== '0') require('./utils/backup-schedule').startWorker(pool);
+    // HubSpot: every minute (HUBSPOT_SYNC_MINUTES, 1–60) each HubSpot connection that is switched on mirrors what
+    // changed in its account — deals of the ticked people's contacts, stage moves, notes (utils/hubspot-sync.js,
+    // HUBSPOT_CHANGES Parts 3–6). It only reads from HubSpot. HUBSPOT_WORKER=0 disables it, e.g. on a second
+    // instance. tell: the Engine hears of a stage move.
+    if (process.env.HUBSPOT_WORKER !== '0') require('./utils/hubspot-sync').startWorker(pool, { tell: { engine: require('./utils/engine') } });
   })
   .catch(err => { console.error('Database init failed:', err); process.exit(1); });

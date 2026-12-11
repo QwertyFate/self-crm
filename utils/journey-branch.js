@@ -28,6 +28,14 @@
                  word of its own beside field_key, because a workspace may
                  have given one of its own fields the key "email".
 
+     hubspot     the deal came from HubSpot (HUBSPOT_CHANGES Part 4): the sync
+                 made it or linked it — through any HubSpot account of the
+                 workspace, or through one (connection_id), and (Part 5) of
+                 one HubSpot pipeline of that account (hs_pipeline, HubSpot's
+                 id as text; only with an account, and only one the account
+                 has connected). Answered from the row's hubspot_connections
+                 and hubspot_links ({ c: account, p: HubSpot pipeline }).
+
      deal_owner, contact_owner   who the deal, or its contact, is assigned to
                  (Part 22): op is (one of user_ids) / is_not (none of them —
                  so also when assigned to nobody) / nobody
@@ -61,7 +69,8 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 'use strict';
 
-const TESTS = ['stage', 'meeting', 'answered', 'opt_out', 'has_email', 'has_phone', 'assigned', 'urgency', 'field', 'contact_field', 'deal_owner', 'contact_owner', 'deal_age', 'contact_age'];
+const HS_PIPELINE = /^[A-Za-z0-9_-]{1,64}$/;   // HubSpot's id of a pipeline, as routes/hubspot.js takes it (Part 5)
+const TESTS = ['stage', 'meeting', 'answered', 'opt_out', 'has_email', 'has_phone', 'assigned', 'urgency', 'field', 'contact_field', 'deal_owner', 'contact_owner', 'deal_age', 'contact_age', 'hubspot'];
 const OWNER_TESTS = ['deal_owner', 'contact_owner'], OWNER_OPS = ['is', 'is_not', 'nobody'];
 const AGE_TESTS = ['deal_age', 'contact_age'], AGE_OPS = ['older', 'newer', 'before', 'after'];
 const MAX_PEOPLE = 20, MAX_AGE = 3650 * 24 * 60;   // people in one question; the longest "older than", in minutes (ten years)
@@ -136,6 +145,14 @@ function checkBranch(raw, { tz } = {}) {   // tz: the zone of who saves the box,
       config.tz = typeof tz === 'string' && tz ? tz : 'UTC';   // never a zone that was sent
     }
   }
+  if (c.test === 'hubspot' && c.connection_id !== undefined && c.connection_id !== null) {   // one HubSpot account of the workspace; left out: any of them
+    if (!idOf(c.connection_id)) return { code: 'branch' };
+    config.connection_id = c.connection_id;
+  }
+  if (c.test === 'hubspot' && c.hs_pipeline !== undefined && c.hs_pipeline !== null) {   // one HubSpot pipeline of that account (Part 5): only with the account
+    if (typeof c.hs_pipeline !== 'string' || !HS_PIPELINE.test(c.hs_pipeline) || !config.connection_id) return { code: 'branch' };
+    config.hs_pipeline = c.hs_pipeline;
+  }
   if (FIELD_TESTS.includes(c.test)) {
     if (c.test === 'contact_field' && c.base !== undefined && c.base !== null) {   // one every contact has: no key beside it
       if (typeof c.base !== 'string' || !CONTACT_BASE.includes(c.base)) return { code: 'field' };
@@ -156,7 +173,7 @@ function checkBranch(raw, { tz } = {}) {   // tz: the zone of who saves the box,
   return { config };
 }
 
-// What a question names must be the workspace's own: null, or 'stage' / 'field' / 'user'.
+// What a question names must be the workspace's own: null, or 'stage' / 'field' / 'user' / 'hubspot'.
 async function foreignRefs(db, wid, config) {
   const c = config || {};
   if (c.test === 'stage') {
@@ -178,6 +195,12 @@ async function foreignRefs(db, wid, config) {
   if (c.test === 'contact_field' && !c.base) {   // what every contact has needs no looking up
     const { rows } = await db.query('SELECT type FROM custom_fields WHERE workspace_id = $1 AND field_key = $2', [wid, String(c.field_key || '')]);
     if (!rows.length) return 'field';
+  }
+  if (c.test === 'hubspot' && c.connection_id) {   // a HubSpot account connected in this workspace — and a HubSpot pipeline it has connected (Part 5)
+    const { rows: [acc] } = await db.query('SELECT pipeline_map FROM workspace_hubspot WHERE workspace_id = $1 AND id = $2', [wid, Number(c.connection_id)]);
+    if (!acc) return 'hubspot';
+    const map = acc.pipeline_map && typeof acc.pipeline_map === 'object' && !Array.isArray(acc.pipeline_map) ? acc.pipeline_map : {};
+    if (c.hs_pipeline && !Object.hasOwn(map, String(c.hs_pipeline))) return 'hubspot';
   }
   return null;
 }
@@ -248,6 +271,17 @@ function ageHolds(created, c, now) {
   return c.op === 'before' ? day < date : c.op === 'after' ? day >= date : false;
 }
 
+// Whether the deal came from HubSpot: the HubSpot sync made it or linked it (hubspot_deals) — through any of the
+// workspace's HubSpot accounts, or through the one that is named, and (Part 5) of the HubSpot pipeline that is named.
+// x: the run's row — hubspot_connections (the accounts' ids) and hubspot_links ([{ c: account, p: HubSpot pipeline }]).
+function hubspotHolds(x, c) {
+  const of = (Array.isArray(x && x.hubspot_connections) ? x.hubspot_connections : []).map(Number).filter(n => Number.isInteger(n) && n > 0);
+  if (c.connection_id === undefined || c.connection_id === null) return of.length > 0;
+  if (c.hs_pipeline === undefined || c.hs_pipeline === null) return of.includes(Number(c.connection_id));
+  const links = Array.isArray(x && x.hubspot_links) ? x.hubspot_links : [];
+  return links.some(l => l && Number(l.c) === Number(c.connection_id) && typeof l.p === 'string' && l.p === String(c.hs_pipeline));
+}
+
 // Whether the question is answered with yes for this deal now. x: the row the engine read — the deal's stage,
 // urgency, fields, assignee and creation, its contact's email, phone, fields, assignee, creation and "no more
 // emails", and when it entered. now: the moment the question is asked (an age is counted back from it).
@@ -271,6 +305,7 @@ async function holds(pool, x, config, { now = new Date() } = {}) {
     case 'deal_age':      return ageHolds(x.deal_created_at, c, now);
     case 'contact_age':   return contact && ageHolds(x.contact_created_at, c, now);
     case 'contact_field': return contact && (c.base !== undefined && c.base !== null ? baseHolds(x, c) : fieldHolds(x.contact_data, c));
+    case 'hubspot':       return hubspotHolds(x, c);
     default: return false;   // a question this server does not know: the "no" line
   }
 }

@@ -38,7 +38,8 @@
    THE STARTS, by the category the window shows them under (TRIGGERS has what
    each one's settings are):
      deals      lead · deal_manual · deal_import · deal_new · stage ·
-                stage_left · assigned · urgency · deal_field · manual
+                stage_left · assigned · urgency · deal_field ·
+                hubspot_deal · hubspot_stage · hubspot_note · manual
      contacts   contact_field · contact_assigned · document
      calls      call_result · call_inbound
      meetings   meeting_booked · meeting_moved · meeting_cancelled ·
@@ -47,6 +48,15 @@
      time       stage_days · quiet_days · date_field · schedule
      other      opt_out · onboarding_done · flow_done
    Every start may be limited to one pipeline (pipeline_id).
+   hubspot_deal (HUBSPOT_CHANGES Part 4) takes in the deals the HubSpot sync
+   CREATED here (hubspot_deals.made) — of any HubSpot account of the
+   workspace, or of the one its connection_id names. Since Part 5 its `how`
+   says what counts: made (created here; a start saved without `how`),
+   linked (linked to a deal that was here), both. hubspot_stage (HubSpot
+   changed a followed deal's stage) and hubspot_note (a HubSpot note was
+   written here, new or "updated") go by hubspot_events. All three may name a
+   HubSpot pipeline (hs_pipeline, HubSpot's id as text) — only with an
+   account, and only one that account has connected (its pipeline_map).
 
    WHERE A WORKFLOW ENDS FOR A DEAL (Part 10) is saved with its start, and any
    of it ends it — looked at each time a step is due (utils/journey-run.js):
@@ -85,6 +95,9 @@ const TRIGGERS = {
   assigned:          { cat: 'deals',    uses: [] },
   urgency:           { cat: 'deals',    uses: ['min_urgency'] },
   deal_field:        { cat: 'deals',    uses: ['field_key', 'value'] },
+  hubspot_deal:      { cat: 'deals',    uses: ['connection_id', 'how', 'hs_pipeline'] },
+  hubspot_stage:     { cat: 'deals',    uses: ['connection_id', 'hs_pipeline'] },
+  hubspot_note:      { cat: 'deals',    uses: ['connection_id', 'hs_pipeline'] },
   manual:            { cat: 'deals',    uses: [] },
   contact_field:     { cat: 'contacts', uses: ['field_key', 'value'] },
   contact_assigned:  { cat: 'contacts', uses: [] },
@@ -108,6 +121,9 @@ const TRIGGERS = {
   flow_done:         { cat: 'other',    uses: ['flow_id'] },
 };
 const DOC_TYPES = ['vertrag', 'aufnahme', 'sonstiges'];   // contact_documents.typ
+const HUBSPOT_HOW = ['made', 'linked', 'both'];           // hubspot_deal: created here, linked to a deal that was here, either (Part 5)
+const HS_PIPELINE = /^[A-Za-z0-9_-]{1,64}$/;               // HubSpot's id of a pipeline, as routes/hubspot.js takes it
+const HUBSPOT_TRIGGERS = ['hubspot_deal', 'hubspot_stage', 'hubspot_note'];
 const { STOP_ON, STOP_CATEGORIES, STOP_USES } = ends;      // what ends a workflow for a deal, beside its stage (Parts 10 and 13): utils/journey-ends.js
 const RESULTS = fonioStage.EVENTS;                         // interested, meeting_booked, callback, not_interested, wrong_person, not_reached
 const MAX_HOURS = 720, MAX_DAYS = 365, MAX_URGENCY = 4, MAX_VALUE = 200, MAX_IDS = 20;
@@ -213,6 +229,20 @@ function checkStart(raw, { tz = null } = {}) {
     if (!idOf(c.flow_id)) return { code: 'flow' };
     config.flow_id = c.flow_id;
   }
+  if (has('connection_id') && given(c.connection_id)) {   // one HubSpot account of the workspace; left out: any of them
+    if (!idOf(c.connection_id)) return { code: 'start' };
+    config.connection_id = c.connection_id;
+  }
+  // what counts as a deal from HubSpot (Part 5): left out = 'made', what such a start did before
+  if (has('how') && given(c.how)) {
+    if (!HUBSPOT_HOW.includes(c.how)) return { code: 'start' };
+    config.how = c.how;
+  }
+  // one HubSpot pipeline of that account (HubSpot's id as text): only together with the account
+  if (has('hs_pipeline') && given(c.hs_pipeline)) {
+    if (typeof c.hs_pipeline !== 'string' || !HS_PIPELINE.test(c.hs_pipeline) || !config.connection_id) return { code: 'start' };
+    config.hs_pipeline = c.hs_pipeline;
+  }
   return { config };
 }
 
@@ -225,7 +255,8 @@ async function foreignIds(db, table, wid, ids) {
 }
 
 // What a start names must be this workspace's own: null, or the code of what is not — stage, webhooks, pipeline,
-// field (no such field here, or not a date for a start that needs one), flow (no such other workflow), loop (the
+// field (no such field here, or not a date for a start that needs one), hubspot (no such HubSpot account here), flow
+// (no such other workflow), loop (the
 // other workflow starts, directly or through others, when this one ends). flowId: the workflow the start is of.
 async function foreignRefs(db, wid, flowId, config) {
   const c = config || {};
@@ -237,6 +268,13 @@ async function foreignRefs(db, wid, flowId, config) {
     const table = c.trigger === 'contact_field' ? 'custom_fields' : 'deal_fields';
     const { rows: [field] } = await db.query(`SELECT type FROM ${table} WHERE workspace_id = $1 AND field_key = $2`, [wid, String(c.field_key || '')]);
     if (!field || (c.trigger === 'date_field' && field.type !== 'date')) return 'field';
+  }
+  // a HubSpot account of this workspace — and a HubSpot pipeline that account has connected (Part 5)
+  if (HUBSPOT_TRIGGERS.includes(c.trigger) && c.connection_id) {
+    const { rows: [acc] } = await db.query('SELECT pipeline_map FROM workspace_hubspot WHERE workspace_id = $1 AND id = $2', [wid, Number(c.connection_id)]);
+    if (!acc) return 'hubspot';
+    const map = acc.pipeline_map && typeof acc.pipeline_map === 'object' && !Array.isArray(acc.pipeline_map) ? acc.pipeline_map : {};
+    if (c.hs_pipeline && !Object.hasOwn(map, String(c.hs_pipeline))) return 'hubspot';
   }
   if (c.trigger === 'flow_done') {
     if (Number(c.flow_id) === Number(flowId)) return 'flow';
@@ -482,6 +520,26 @@ async function overdueTasks(pool, flow, now) {
   return notYet(pool, flow, list);
 }
 
+// ── HubSpot (Parts 4 and 5) ────────────────────────────────────────────────────
+// What a HubSpot start is limited to: { account, pipeline } (null for "any"), or null when a saved value is none —
+// then the start takes in nothing rather than everything.
+function hubspotScope(c) {
+  const named = c.connection_id !== undefined && c.connection_id !== null, account = named ? idOf(c.connection_id) : null;
+  if (named && !account) return null;
+  const piped = c.hs_pipeline !== undefined && c.hs_pipeline !== null;
+  if (piped && (!account || typeof c.hs_pipeline !== 'string' || !HS_PIPELINE.test(c.hs_pipeline))) return null;
+  return { account, pipeline: piped ? c.hs_pipeline : null };
+}
+const HOW_SQL = { made: 'l.made', linked: 'NOT l.made', both: 'TRUE' };
+function hubspotEvents(pool, flow, kind) {
+  const scope = hubspotScope(flow.config);
+  if (!scope) return [];
+  return happened(pool, flow,
+    `SELECT e.deal_id, 'he' || e.id AS key FROM hubspot_events e WHERE e.workspace_id = $1 AND e.kind = '${kind === 'note' ? 'note' : 'stage'}' AND e.created_at >= $5
+        AND ($6::int IS NULL OR e.connection_id = $6) AND ($7::text IS NULL OR e.hs_pipeline = $7)`,
+    [flow.activated_at, scope.account, scope.pipeline]);
+}
+
 // ── find: the deals a workflow takes in now ─────────────────────────────────
 const FIND = {
   lead: (pool, flow) => madeSince(pool, flow,
@@ -501,6 +559,23 @@ const FIND = {
     return rows.map(r => ({ dealId: r.deal_id, key: '' }));
   },
   manual: async () => [],
+  // a deal the HubSpot sync made here, or linked to a deal that was here, or either (`how`, Part 5; saved without it:
+  // made), of any HubSpot account or of one — and of one HubSpot pipeline of it. The `how` piece is chosen here from
+  // a fixed list, never taken from the config as text.
+  hubspot_deal: (pool, flow) => {
+    const scope = hubspotScope(flow.config);
+    if (!scope) return [];
+    const said = flow.config.how === undefined || flow.config.how === null ? 'made' : flow.config.how;
+    if (!Object.hasOwn(HOW_SQL, said)) return [];   // a `how` that is none (never saved so): nothing, rather than everything
+    const how = HOW_SQL[said];
+    return happened(pool, flow,
+      `SELECT l.deal_id, 'hs' || l.id AS key FROM hubspot_deals l WHERE l.workspace_id = $1 AND l.created_at >= $5 AND ($6::int IS NULL OR l.connection_id = $6)
+          AND ($7::text IS NULL OR l.seen->>'pipeline' = $7) AND ${how}`,
+      [flow.activated_at, scope.account, scope.pipeline]);
+  },
+  // HubSpot changed a followed deal's stage / a HubSpot note was written here, new or "updated" (hubspot_events, Part 5)
+  hubspot_stage: (pool, flow) => hubspotEvents(pool, flow, 'stage'),
+  hubspot_note:  (pool, flow) => hubspotEvents(pool, flow, 'note'),
   document: (pool, flow) => happened(pool, flow,
     `SELECT ${dealOf('x')} AS deal_id, 'doc' || x.id AS key FROM contact_documents x WHERE x.workspace_id = $1 AND x.created_at >= $5 AND ($6::text IS NULL OR x.typ = $6)`,
     [flow.activated_at, flow.config.doc_type || null]),
@@ -599,6 +674,6 @@ async function baseline(pool, flow) {
 }
 
 module.exports = {
-  CATEGORIES, TRIGGERS, DOC_TYPES, RESULTS, STOP_ON, STOP_CATEGORIES, STOP_USES, DONE_TASK, nextMoment, MAX_HOURS, MAX_DAYS, MAX_URGENCY, MAX_VALUE, MAX_IDS, ENROLL_LIMIT, WATCH_LIMIT, RESULT_WAIT_MS, FALLBACK_ZONE,
+  CATEGORIES, TRIGGERS, DOC_TYPES, HUBSPOT_HOW, HUBSPOT_TRIGGERS, RESULTS, STOP_ON, STOP_CATEGORIES, STOP_USES, DONE_TASK, nextMoment, MAX_HOURS, MAX_DAYS, MAX_URGENCY, MAX_VALUE, MAX_IDS, ENROLL_LIMIT, WATCH_LIMIT, RESULT_WAIT_MS, FALLBACK_ZONE,
   isTrigger, usesOf, idList, checkStart, foreignRefs, shiftDay, weekdayOf, dayReached, dayFrom, watches, fires, find, baseline,
 };

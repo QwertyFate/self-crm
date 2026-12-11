@@ -1185,6 +1185,8 @@
           <button class="settings-tab" data-tab="calendly"   onclick="switchIntgTab('calendly')"   data-i18n="intg_tab_calendly">Calendly</button>
           <div class="settings-tab-sep" aria-hidden="true"></div>
           <button class="settings-tab" data-tab="fonio"      onclick="switchIntgTab('fonio')"      data-i18n="intg_tab_fonio">fonio</button>
+          <div class="settings-tab-sep" aria-hidden="true"></div>
+          <button class="settings-tab" data-tab="hubspot"    onclick="switchIntgTab('hubspot')"    data-i18n="intg_tab_hubspot">HubSpot</button>
         </nav>
 
         <div class="settings-tab-body">
@@ -1454,6 +1456,47 @@
             </div>
           </div>
 
+            </div>
+          </div>
+
+          <!-- ── HubSpot: several named accounts per workspace, read only (routes/hubspot.js, utils/hubspot.js, public/js/hubspot.js; HUBSPOT_CHANGES Parts 1 and 1b). Owners/admins connect; everyone sees the list. ── -->
+          <div id="intg-pane-hubspot" class="settings-pane">
+            <div class="settings-pane-head">
+              <h2 class="settings-pane-title" data-i18n="intg_pane_hubspot">HubSpot</h2>
+              <p class="settings-tab-hint" data-i18n="intg_pane_hubspot_hint">The HubSpot accounts this workspace reads from, each under a name of its own. The CRM only reads from HubSpot; nothing is changed there.</p>
+            </div>
+            <div class="intg-stack">
+          <div class="settings-card" id="hs-card">
+            <div class="settings-card-header">
+              <h2 data-i18n="hs_title">HubSpot accounts</h2>
+              <span id="hs-status" class="badge" data-i18n="cal_status_none">Not connected</span>
+            </div>
+            <p class="settings-hint" data-i18n="hs_hint">Connect the HubSpot accounts whose deals this workspace should mirror, and give each a name. Everyone in the workspace sees them; only owners and admins can change them.</p>
+            <p class="settings-hint hidden" id="hs-readonly-hint" data-i18n="hs_readonly_hint">Only owners and admins can connect or disconnect HubSpot.</p>
+            <div class="settings-card-body">
+              <p class="empty-inline hidden" id="hs-none" data-i18n="hs_none">No HubSpot account is connected yet.</p>
+              <div id="hs-list"></div>
+              <div class="intg-section hidden" id="hs-connect-section">
+                <div class="intg-section-head">
+                  <h3 data-i18n="hs_add_title">Add a HubSpot account</h3>
+                  <p class="intg-section-hint" data-i18n="hs_key_hint">From HubSpot: Development → Keys → Service keys → Create service key, with the read scopes for deals, contacts and owners. The key is stored encrypted and never shown again.</p>
+                </div>
+                <div class="intg-field">
+                  <label class="label" for="hs-name" data-i18n="hs_name_label">Name</label>
+                  <input type="text" id="hs-name" class="form-control" maxlength="60" autocomplete="off" placeholder="e.g. HubSpot Sales" data-i18n-ph="hs_name_ph" />
+                  <p class="help" data-i18n="hs_name_hint">What deals, notes and workflows will say they came from. Left empty: the name the account has in HubSpot.</p>
+                </div>
+                <div class="intg-url-box">
+                  <input type="text" id="hs-key" class="intg-url-input intg-secret-input" autocomplete="off" spellcheck="false" placeholder="Paste the HubSpot service key" data-i18n-ph="hs_key_ph" />
+                </div>
+              </div>
+              <p class="help hidden" id="hs-max"></p>
+              <div class="settings-card-actions" id="hs-actions">
+                <button class="btn btn-primary btn-sm hidden" id="hs-connect-btn" onclick="connectHubspot(this)" data-i18n="cal_btn_connect">Connect</button>
+                <span id="hs-msg" class="workspace-name-msg hidden"></span>
+              </div>
+            </div>
+          </div>
             </div>
           </div>
 
@@ -2694,6 +2737,7 @@
   <script src="js/journey-mail.js"></script>
   <script src="js/journey-fixed.js"></script>
   <script src="js/calendly.js"></script>
+  <script src="js/hubspot.js"></script>
   <script src="/socket.io/socket.io.js"></script>
   <script src="js/chat.js"></script>
   <script src="js/guide.js"></script>

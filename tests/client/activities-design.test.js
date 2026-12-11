@@ -21,7 +21,7 @@ describe('objects.js: filtering logic in a sandbox', () => {
   // decoded) rather than the stored <br>/entities, so the real helper is sliced in; the seed
   // notes are plain strings and pass through it unchanged.
   // The ported search also matches the type label (t('act_' + type)), so a label stub is in too.
-  const extra = `const esc = s => String(s ?? ''); const t = k => k; ${sliceFn(read('public/js/detail-views.js'), 'dvActText', 'detail-views.js')}`;
+  const extra = `const esc = s => String(s ?? ''); const t = k => k; ${sliceFn(read('public/js/detail-views.js'), 'dvActText', 'detail-views.js')} ${sliceFn(read('public/js/detail-views.js'), 'dvKindOf', 'detail-views.js')}`;
   const F = loadFns('public/js/objects.js', ['visibleActivities', 'actDayDiff', 'actStartOfDay', 'actContactOf'], {
     state: { activities: [], activitiesUI: { q: '', type: null, by: null, period: 'all' }, activityContactList: [] },
     extra,

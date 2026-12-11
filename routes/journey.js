@@ -148,6 +148,7 @@ const ERRORS = {
   webhooks:      [400, 'A lead webhook in the list is not one of this workspace'],
   start:         [400, 'The start names what starts the workflow, with everything that start needs'],
   field:         [400, 'The field is not one of this workspace, or not of the kind the start needs'],
+  hubspot:       [400, 'The HubSpot account is not one of this workspace'],
   pipeline:      [400, 'The pipeline is not one of this workspace'],
   flow:          [400, 'The other workflow is not one of this workspace'],
   loop:          [400, 'The other workflow starts when this one ends: the two would start each other for ever'],

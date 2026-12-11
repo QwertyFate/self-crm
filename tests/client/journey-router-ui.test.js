@@ -46,9 +46,10 @@ const extra = [
   js.match(/^const journeyClamp = .*$/m)[0],
   js.match(/^const journeyOption = .*$/m)[0],
   // the start's words (journey-start.js): a board has a start box, and a branch box names urgency levels with its keys
-  ...['JOURNEY_TRIGGERS', 'JOURNEY_RESULT_KEYS', 'JOURNEY_DOC_KEYS', 'JOURNEY_URGENCY_KEYS', 'JOURNEY_DAY_KEYS', 'JOURNEY_STOP_ON_KEYS'].map(n => sliceConst('public/js/journey-start.js', n)),
+  ...['JOURNEY_TRIGGERS', 'JOURNEY_RESULT_KEYS', 'JOURNEY_DOC_KEYS', 'JOURNEY_URGENCY_KEYS', 'JOURNEY_DAY_KEYS', 'JOURNEY_STOP_ON_KEYS', 'JOURNEY_HOW_KEYS'].map(n => sliceConst('public/js/journey-start.js', n)),
+  start.match(/^const JOURNEY_HS_PIPELINE = .*$/m)[0],
   ...['journeyStartUses', 'journeyStartHours', 'journeyStartDays'].map(n => start.match(new RegExp(`^const ${n} = .*$`, 'm'))[0]),
-  ...['journeyStartFields', 'journeyStartLines'].map(n => sliceFn(start, n, 'journey-start.js')),
+  ...['journeyStartFields', 'journeyStartLines', 'journeyHubspotOptions', 'journeyHubspotName', 'journeyHubspotPipeLabel', 'journeyHubspotPipeOptions', 'journeyHubspotPipeName'].map(n => sliceFn(start, n, 'journey-start.js')),
   // the branch box itself
   ...['JOURNEY_TESTS', 'JOURNEY_TEST_KEYS', 'JOURNEY_TEST_LINES', 'JOURNEY_BRANCH_MAX', 'JOURNEY_FIELD_TESTS', 'JOURNEY_CONTACT_BASE', 'JOURNEY_BASE_KEYS', 'JOURNEY_OPS', 'JOURNEY_OPS_BARE', 'JOURNEY_OPS_SIZE', 'JOURNEY_OP_KEYS', 'JOURNEY_OP_LINES', 'JOURNEY_TEST_GROUPS', 'JOURNEY_OP_GROUPS',
     'JOURNEY_OWNER_TESTS', 'JOURNEY_AGE_TESTS', 'JOURNEY_OWNER_OPS', 'JOURNEY_OWNER_LINES', 'JOURNEY_AGE_OPS', 'JOURNEY_AGE_LINES', 'JOURNEY_SPAN_UNITS', 'JOURNEY_WHOSE'].map(n => sliceConst('public/js/journey-branch.js', n)),
@@ -90,7 +91,7 @@ const NAMES = ['journeyErrorText', 'journeySend', 'journeyWaitText', 'journeyDur
   'journeyRemoveLine', 'journeyDragBegin', 'journeyDragDrop', 'journeyDragPaint', 'journeyPreviewHtml', 'journeyWhen', 'journeyStepText', 'journeyDetailText', 'journeyActivityHtml', 'loadJourney'];
 const F = loadFns('public/js/journey.js', NAMES, {
   state: { currentLang: 'en', pipelines: [], journeyFlows: [], journeyWebhooks: [], journeyManage: false, journeyLimits: { flows: 20, nodes: 60 }, journeyFlowId: null, journeyFonio: false, journeyDrag: null, journeyDragEnd: 0,
-    journeyDealFields: [], journeyContactFields: [], journeyPeople: [] },
+    journeyDealFields: [], journeyContactFields: [], journeyPeople: [], journeyHubspot: [] },
   extra, expose: ['__state', '__reset', '__fill', '__opt', '__page', '__frame', 'journeyBranchText', 'journeyBranchLines', 'journeyBranchConfig', 'journeyBranchOp', 'journeyBranchSized', 'journeyBranchBase', 'journeyContactFieldOptions', 'journeyBranchDay', 'journeyBranchSpan', 'loadJourneyPeople', 'resetJourneyBranch',
     'journeyRouterRoutes', 'journeyRouteLabel', 'journeyRouterLines', 'journeyRouterListHtml', 'journeyRouterFeetHtml', 'journeyRouterView', 'journeyRouterRowsHtml', 'journeyRouterMoved', 'journeyRouterConfig', 'openJourneyRouter'],
 });

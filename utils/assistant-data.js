@@ -93,6 +93,9 @@ const ALSO = [
   ['notetaker_recordings',   byWorkspace('notetaker_recordings')],
   ['notifications',          byWorkspace('notifications')],
   ['journey_sends',          byWorkspace('journey_sends')],
+  ['hubspot_deals',          byWorkspace('hubspot_deals')],
+  ['hubspot_notes',          byWorkspace('hubspot_notes')],
+  ['hubspot_events',         byWorkspace('hubspot_events')],
   ['journey_watch',          'SELECT to_jsonb(t) AS r FROM journey_watch t JOIN journey_flows f ON f.id = t.flow_id WHERE f.workspace_id = $1'],
   ['chat_messages',          byWorkspace('chat_messages')],
   ['chat_reads',             byWorkspace('chat_reads')],
@@ -105,6 +108,7 @@ const WITHHELD_TABLES = {
   invite_codes: 'access: the codes that let somebody join', password_resets: 'access: the links that set a new password',
   idempotency_keys: 'keys an outside caller sent, with what was answered',
   email_accounts: 'a mailbox sign-in (on hold)',
+  workspace_hubspot: 'a connection: a HubSpot service key (sealed) and what it may read',
   workspace_imports: 'the platform\'s', master_access_log: 'the platform\'s', platform_invites: 'the platform\'s', platform_settings: 'the platform\'s',
   assistant_chats: 'the platform\'s: this console\'s own conversations', assistant_proposals: 'the platform\'s: what this assistant proposed',
   stages: 'dead: contact stages, no longer used',
@@ -157,6 +161,9 @@ const HOLDS = {
   notetaker_recordings: 'The Notetaker\'s recordings of meetings: for which entry, when, in which state, with which error.',
   notifications: 'The notifications in each person\'s bell.',
   journey_sends: 'The workflow emails counted against the sending address\'s limits (the last days).',
+  hubspot_deals: 'Which deal here is which deal in a connected HubSpot account (connection_id), whether the sync made it or linked it, and the HubSpot values last seen.',
+  hubspot_notes: 'The HubSpot notes that were written down here as notes, one row each (activity_id is the note).',
+  hubspot_events: 'What the HubSpot sync saw happen to a deal, for the workflows: kind stage (HubSpot changed its stage) or note (a note arrived), with the deal\'s HubSpot pipeline then.',
   journey_watch: 'What each workflow last saw of a deal (its own bookkeeping).',
   chat_messages: 'The team\'s chat.',
   chat_reads: 'Up to when each person has read the chat.',
@@ -171,6 +178,7 @@ const WITHHELD = {
   contacts: ['drive_ordner_id'],                                        // a Drive folder: with link sharing its id opens it
   activities: ['calcom_uid', 'calendly_uri', 'calendly_event_uri'],     // a booking's handle: Cal.com's cancels or moves it
   task_attachments: ['file_url'],                                       // the file's public address
+  hubspot_notes: ['body_hash'],                                         // a note text's fingerprint: of no use to read, and a hash is never read
   notetaker_recordings: ['callback_token', 'meeting_url'],              // the Notetaker's secret link; the meeting's own link
   engine_deliveries: ['url'],                                           // the Engine's address
 };

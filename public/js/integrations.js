@@ -286,6 +286,7 @@ async function loadIntegrations() {
   loadNotetakerAi();
   loadFonio();
   if (typeof loadCalendly === 'function') loadCalendly();   // public/js/calendly.js (CALENDLY_CHANGES Part 1)
+  if (typeof loadHubspot === 'function') loadHubspot();     // public/js/hubspot.js (HUBSPOT_CHANGES Part 1)
   const intgFieldMap = document.getElementById('intg-field-map');
   if (intgFieldMap) intgFieldMap.innerHTML = '';
 

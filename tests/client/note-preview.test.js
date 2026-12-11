@@ -13,12 +13,12 @@ const dict = new Function(sliceConst('public/js/core.js', 'TRANSLATIONS').replac
 const CONSTS = dv.match(/^const DV_NOTE_PREVIEW_LINES = \d+, DV_NOTE_PREVIEW_CHARS = \d+;$/m);
 const ESC = `function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }`;
 function load() {
-  return loadFns('public/js/detail-views.js', ['dvActHtml', 'dvActText', 'dvLinkify', 'dvNotePreview', 'dvActPreviewHtml', 'dvNoteMoreHtml', 'dvOpenNote'], {
+  return loadFns('public/js/detail-views.js', ['dvActHtml', 'dvActText', 'dvLinkify', 'dvNotePreview', 'dvActPreviewHtml', 'dvNoteMoreHtml', 'dvOpenNote', 'dvKindOf'], {
     extra: `${ESC}
       ${CONSTS[0]}
       const t = k => '[' + k + ']';
       const icon = n => '<i ' + n + '>';
-      const dvTypeOf = id => ({ note: { label: 'act_note' }, call: { label: 'act_call' } }[id] || { label: 'act_note' });
+      const dvTypeOf = id => ({ note: { label: 'act_note' }, call: { label: 'act_call' }, hubspot: { label: 'act_hubspot' } }[id] || { label: 'act_note' });
       const dvWhen = ts => ts ? 'WHEN(' + ts + ')' : '';
       const __modals = []; const ui = { modal: o => (__modals.push(o), { el: {}, close() {} }) };`,
     expose: ['__modals'] });
@@ -91,14 +91,14 @@ describe('the button and the window', () => {
 
 describe('where notes are listed', () => {
   test('the deal and the contact timelines: the preview inside the note, the button after it (outside the click-to-edit area); each catches the button', () => {
-    const tl = /<div class="tl-text dd-pre" data-note="\$\{a\.id\}" title="\$\{esc\(t\('click_to_edit'\)\)\}">\$\{dvActPreviewHtml\(a\.content\)\}<\/div>\$\{dvNoteMoreHtml\(a\)\}\$\{dvJoinRow\(a\)\}/g;
+    const tl = /<div class="tl-text dd-pre" data-note="\$\{a\.id\}" title="\$\{esc\(t\('click_to_edit'\)\)\}">\$\{dvListPreviewHtml\(a\)\}<\/div>\$\{dvNoteMoreHtml\(a\)\}\$\{dvJoinRow\(a\)\}/g;
     assert.equal((dv.match(tl) || []).length, 2, 'both timelines');
     assert.doesNotMatch(dv, /data-note="\$\{a\.id\}"[^>]*>\$\{dvActHtml\(/, 'no timeline lists a whole note any more');
     assert.match(dv, /on\(root, 'click', '\[data-note-full\]', \(e, el\) => dvOpenNote\(S\.acts\.find\(x => x\.id === \+el\.dataset\.noteFull\)\)\);/, 'the deal');
     assert.match(dv, /offs\.push\(on\(host, 'click', '\[data-note-full\]', \(e, el\) => dvOpenNote\(acts\(\)\.find\(x => x\.id === \+el\.dataset\.noteFull\)\)\)\);/, 'the contact');
   });
   test('the Activities page: the preview, the button with its opener, which finds the note in the page\'s list', () => {
-    assert.match(sliceFn(objects, 'renderActivitiesFeed', 'objects.js'), /<div class="tl-text ac-text">\$\{dvActPreviewHtml\(a\.content\)\}<\/div>\$\{dvNoteMoreHtml\(a, 'openActivityNote'\)\}\$\{dvJoinRow\(a\)\}/);
+    assert.match(sliceFn(objects, 'renderActivitiesFeed', 'objects.js'), /<div class="tl-text ac-text">\$\{dvListPreviewHtml\(a\)\}<\/div>\$\{dvNoteMoreHtml\(a, 'openActivityNote'\)\}\$\{dvJoinRow\(a\)\}/);
     assert.match(objects, /^function openActivityNote\(id\) \{ dvOpenNote\(activities\.find\(x => x\.id === id\)\); \}$/m);
   });
   test('the calendar\'s entry detail is a window already: it still shows the whole text', () => {

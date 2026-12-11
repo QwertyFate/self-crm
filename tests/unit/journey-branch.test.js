@@ -23,8 +23,8 @@ const DEAL = { workspace_id: 7, deal_id: 60, contact_id: 40, started_at: new Dat
 const yes = (config, more = {}, pool = fakePool()) => branch.holds(pool, { ...DEAL, ...more }, config);
 
 describe('what is saved', () => {
-  test('the fourteen questions, each kept with only what it uses', () => {
-    assert.deepEqual(branch.TESTS, ['stage', 'meeting', 'answered', 'opt_out', 'has_email', 'has_phone', 'assigned', 'urgency', 'field', 'contact_field', 'deal_owner', 'contact_owner', 'deal_age', 'contact_age']);
+  test('the fifteen questions, each kept with only what it uses', () => {
+    assert.deepEqual(branch.TESTS, ['stage', 'meeting', 'answered', 'opt_out', 'has_email', 'has_phone', 'assigned', 'urgency', 'field', 'contact_field', 'deal_owner', 'contact_owner', 'deal_age', 'contact_age', 'hubspot']);
     for (const test of ['meeting', 'answered', 'opt_out', 'has_email', 'has_phone', 'assigned']) {
       assert.deepEqual(branch.checkBranch({ test, stage_ids: [1], min_urgency: 2, field_key: 'x', value: 'y', more: true }), { config: { test } }, test);
     }
@@ -355,7 +355,88 @@ describe('how it is built', () => {
   });
   test('nothing typed by a person is put into a statement', () => {
     const statements = [...code.matchAll(/\.query\(\s*(?:`([^`]*)`|'([^']*)')/g)].map(m => m[1] || m[2]);
-    assert.equal(statements.length, 6);
+    assert.equal(statements.length, 7);   // the seventh: the HubSpot account a question names (HUBSPOT_CHANGES Part 4)
     for (const s of statements) { assert.doesNotMatch(s, /\$\{/, s.slice(0, 60)); assert.match(s, /workspace_id = \$1/, s.slice(0, 60)); }
+  });
+});
+
+// "Did the deal come from HubSpot?" (HUBSPOT_CHANGES Part 4): yes when the HubSpot sync made or linked the deal — through
+// any HubSpot account of the workspace, or through the one the question names. Answered from the row's
+// hubspot_connections (the ids of the hubspot_deals rows of the deal, read with the run: utils/journey-run.js).
+describe('the question "Did the deal come from HubSpot?"', () => {
+  const rec = rows => { const calls = []; return { calls, query: async (sql, p) => { calls.push({ sql: String(sql).replace(/\s+/g, ' ').trim(), params: p }); return { rows: rows(p) }; } }; };
+  test('saved: any account (nothing else kept), or one account by its id', () => {
+    assert.deepEqual(branch.checkBranch({ test: 'hubspot', stage_ids: [1], field_key: 'x', user_ids: [3], more: true }), { config: { test: 'hubspot' } });
+    for (const connection_id of [undefined, null]) assert.deepEqual(branch.checkBranch({ test: 'hubspot', connection_id }), { config: { test: 'hubspot' } }, String(connection_id));
+    assert.deepEqual(branch.checkBranch({ test: 'hubspot', connection_id: 4 }), { config: { test: 'hubspot', connection_id: 4 } });
+  });
+  test('an account that is no id is refused', () => {
+    for (const connection_id of ['4', 0, -1, 1.5, 1e10, true, [4], { id: 4 }, '']) assert.deepEqual(branch.checkBranch({ test: 'hubspot', connection_id }), { code: 'branch' }, JSON.stringify(connection_id));
+  });
+  test('only another question carries no account: a connection_id beside another question is left out', () => {
+    assert.deepEqual(branch.checkBranch({ test: 'assigned', connection_id: 4 }), { config: { test: 'assigned' } });
+  });
+  test('the account must be one of the workspace\'s — looked up by its id, in the workspace; any account looks nothing up', async () => {
+    const own = rec(p => (p[0] === 7 && p[1] === 4 ? [{ pipeline_map: {} }] : []));
+    assert.equal(await branch.foreignRefs(own, 7, { test: 'hubspot', connection_id: 4 }), null);
+    assert.deepEqual(own.calls, [{ sql: 'SELECT pipeline_map FROM workspace_hubspot WHERE workspace_id = $1 AND id = $2', params: [7, 4] }]);
+    assert.equal(await branch.foreignRefs(own, 7, { test: 'hubspot', connection_id: 9 }), 'hubspot', 'another workspace\'s, or gone');
+    assert.equal(await branch.foreignRefs(own, 8, { test: 'hubspot', connection_id: 4 }), 'hubspot');
+    const none = rec(() => []);
+    assert.equal(await branch.foreignRefs(none, 7, { test: 'hubspot' }), null);
+    assert.deepEqual(none.calls, []);
+  });
+  test('yes for a deal of any HubSpot account; with one named, only for a deal of that account', async () => {
+    const ask = (ids, config) => branch.holds(null, { hubspot_connections: ids, contact_id: null }, { test: 'hubspot', ...config });
+    assert.equal(await ask([4], {}), true);
+    assert.equal(await ask([4, 5], {}), true, 'linked through two accounts');
+    assert.equal(await ask(['4'], {}), true, 'an id as text, as some drivers answer an array');
+    for (const ids of [null, undefined, [], [null], [0], 'nope', [-1]]) assert.equal(await ask(ids, {}), false, JSON.stringify(ids));
+    assert.equal(await ask([4], { connection_id: 4 }), true);
+    assert.equal(await ask([5], { connection_id: 4 }), false);
+    assert.equal(await ask([4, 5], { connection_id: 5 }), true);
+    assert.equal(await ask(null, { connection_id: 4 }), false);
+    assert.equal(await ask([4], { connection_id: null }), true, 'null is any account');
+  });
+  test('it asks nothing of the database: the row has the answer, and a deal without a contact can still be from HubSpot', async () => {
+    let asked = 0;
+    const pool = { query: async () => { asked++; return { rows: [] }; } };
+    assert.equal(await branch.holds(pool, { hubspot_connections: [4], contact_id: null, contact_email: null }, { test: 'hubspot' }), true);
+    assert.equal(asked, 0);
+  });
+  test('the engine puts the accounts into the row it asks with — and (Part 5) each with the HubSpot pipeline the deal is in there', () => {
+    assert.match(read('utils/journey-run.js'), /\(SELECT array_agg\(l\.connection_id\) FROM hubspot_deals l WHERE l\.deal_id = d\.id\) AS hubspot_connections,\n\s+\(SELECT jsonb_agg\(jsonb_build_object\('c', l\.connection_id, 'p', l\.seen->>'pipeline'\)\) FROM hubspot_deals l WHERE l\.deal_id = d\.id\) AS hubspot_links\n\s+FROM journey_runs r/);
+  });
+});
+
+// HUBSPOT_CHANGES Part 5: the question may also name one HubSpot pipeline of the account (hs_pipeline — HubSpot's id
+// as text, only with the account, and only one that account has connected). Answered from the row's hubspot_links:
+// [{ c: the account, p: the HubSpot pipeline the deal is in there }].
+describe('the question "Did the deal come from HubSpot?" — of one HubSpot pipeline (Part 5)', () => {
+  const rec = rows => { const calls = []; return { calls, query: async (sql, p) => { calls.push({ sql: String(sql).replace(/\s+/g, ' ').trim(), params: p }); return { rows: rows(p) }; } }; };
+  test('saved with its account; a pipeline without an account, or that is no id, is refused', () => {
+    assert.deepEqual(branch.checkBranch({ test: 'hubspot', connection_id: 4, hs_pipeline: 'default' }), { config: { test: 'hubspot', connection_id: 4, hs_pipeline: 'default' } });
+    assert.deepEqual(branch.checkBranch({ test: 'hubspot', connection_id: 4, hs_pipeline: null }), { config: { test: 'hubspot', connection_id: 4 } });
+    assert.deepEqual(branch.checkBranch({ test: 'hubspot', hs_pipeline: 'default' }), { code: 'branch' }, 'a pipeline belongs to an account');
+    for (const hs_pipeline of ['', 'x'.repeat(65), 'a b', "x' OR 1", 5, ['default'], {}]) assert.deepEqual(branch.checkBranch({ test: 'hubspot', connection_id: 4, hs_pipeline }), { code: 'branch' }, JSON.stringify(hs_pipeline));
+    assert.deepEqual(branch.checkBranch({ test: 'assigned', connection_id: 4, hs_pipeline: 'default' }), { config: { test: 'assigned' } }, 'another question keeps none');
+  });
+  test('the pipeline must be one the account has connected (its pipeline_map) — one look-up, in the workspace', async () => {
+    const own = rec(p => (p[0] === 7 && p[1] === 4 ? [{ pipeline_map: { default: { pipeline_id: 3, create: true } } }] : []));
+    assert.equal(await branch.foreignRefs(own, 7, { test: 'hubspot', connection_id: 4, hs_pipeline: 'default' }), null);
+    assert.equal(await branch.foreignRefs(own, 7, { test: 'hubspot', connection_id: 4, hs_pipeline: '777' }), 'hubspot', 'not connected');
+    assert.equal(await branch.foreignRefs(own, 7, { test: 'hubspot', connection_id: 4, hs_pipeline: 'toString' }), 'hubspot', 'nothing an object has by itself');
+    assert.equal(await branch.foreignRefs(own, 8, { test: 'hubspot', connection_id: 4, hs_pipeline: 'default' }), 'hubspot', 'another workspace');
+    for (const c of own.calls) assert.deepEqual(c.sql, 'SELECT pipeline_map FROM workspace_hubspot WHERE workspace_id = $1 AND id = $2');
+  });
+  test('yes only for a deal linked through that account AND in that pipeline over there', async () => {
+    const ask = (x, config) => branch.holds(null, { contact_id: null, ...x }, { test: 'hubspot', connection_id: 4, hs_pipeline: 'default', ...config });
+    assert.equal(await ask({ hubspot_connections: [4], hubspot_links: [{ c: 4, p: 'default' }] }), true);
+    assert.equal(await ask({ hubspot_connections: [4], hubspot_links: [{ c: 4, p: '777' }] }), false, 'another pipeline of the account');
+    assert.equal(await ask({ hubspot_connections: [5], hubspot_links: [{ c: 5, p: 'default' }] }), false, 'the same pipeline id in another account');
+    assert.equal(await ask({ hubspot_connections: [4, 5], hubspot_links: [{ c: 5, p: 'default' }, { c: '4', p: 'default' }] }), true, 'an id as text, as jsonb answers it');
+    for (const links of [null, undefined, [], [null], [{ c: 4 }], [{ c: 4, p: null }], 'x']) assert.equal(await ask({ hubspot_connections: [4], hubspot_links: links }), false, JSON.stringify(links));
+    assert.equal(await ask({ hubspot_connections: [4], hubspot_links: [{ c: 4, p: '777' }] }, { hs_pipeline: null }), true, 'no pipeline: the account is enough');
+    assert.equal(await ask({ hubspot_connections: [4], hubspot_links: [] }, { connection_id: null, hs_pipeline: null }), true, 'any account: as before');
   });
 });

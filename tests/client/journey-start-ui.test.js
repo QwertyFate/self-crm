@@ -26,7 +26,7 @@ const constOf = name => new Function(`${sliceConst('public/js/journey-start.js',
 const TRIGGERS = constOf('JOURNEY_TRIGGERS');
 
 const CONSTS = ['JOURNEY_CATEGORIES', 'JOURNEY_CAT_KEYS', 'JOURNEY_CAT_ICONS', 'JOURNEY_TRIGGERS', 'JOURNEY_RESULT_KEYS', 'JOURNEY_DOC_KEYS', 'JOURNEY_URGENCY_KEYS', 'JOURNEY_DAY_KEYS', 'JOURNEY_START_MAX', 'JOURNEY_STOP_ON_KEYS',
-  'JOURNEY_STAGE_RULES', 'JOURNEY_STOP_GROUPS', 'JOURNEY_STOP_HEADS', 'JOURNEY_STOP_USES', 'JOURNEY_STOP_ICONS', 'JOURNEY_STOP_TITLES', 'JOURNEY_STOP_HINTS', 'JOURNEY_STOP_PARTS'];
+  'JOURNEY_STAGE_RULES', 'JOURNEY_STOP_GROUPS', 'JOURNEY_STOP_HEADS', 'JOURNEY_STOP_USES', 'JOURNEY_STOP_ICONS', 'JOURNEY_STOP_TITLES', 'JOURNEY_STOP_HINTS', 'JOURNEY_STOP_PARTS', 'JOURNEY_HOW_KEYS'];
 const PAGE_FNS = ['journeySend', 'journeyWaitText', 'journeyPipelines', 'journeyFlow', 'journeyStageName', 'journeyWindow', 'journeyStageOptions', 'journeyBoxView', 'journeyErrorText'];
 // the four details every contact has are listed the way an If / else lists them (journey-branch.js)
 const branchJs = read('public/js/journey-branch.js');
@@ -43,6 +43,7 @@ const extra = [
   page.match(/^const journeyOption = .*$/m)[0],
   ...CONSTS.map(n => sliceConst('public/js/journey-start.js', n)),
   'const JOURNEY_STOP_MAX = 20;',
+  js.match(/^const JOURNEY_HS_PIPELINE = .*$/m)[0],
   ...['journeyStartUses', 'journeyStartHours', 'journeyStartDays'].map(n => js.match(new RegExp(`^const ${n} = .*$`, 'm'))[0]),
   ...PAGE_FNS.map(n => sliceFn(page, n, 'journey.js')),
   `const __log = [];
@@ -64,11 +65,11 @@ const extra = [
    function __list(sel, items) { __lists[sel] = items; }
    function __opt(k, v) { if (k === 'unsaved') __unsaved = v; else if (k === 'throw') __throw = v; }
    function __page() { return { log: __log, fields: __fields, handlers: __handlers }; }
-   function __state() { return { journeyDealFields, journeyContactFields }; }`,
+   function __state() { return { journeyDealFields, journeyContactFields, journeyHubspot }; }`,
 ].join('\n');
-const NAMES = ['resetJourneyStart', 'loadJourneyStart', 'journeyStartFields', 'journeyStartLines', 'journeyStartChooserHtml', 'journeyStartFieldOptions', 'journeyStartState', 'journeyStartShown', 'journeyStartConfig', 'journeyStopGroup', 'journeyStopDetail', 'journeyStopSummaryHtml', 'journeyStopTabsHtml', 'journeyStopHtml', 'openJourneyStart'];
+const NAMES = ['resetJourneyStart', 'loadJourneyStart', 'journeyHubspotOptions', 'journeyHubspotName', 'journeyHubspotPipes', 'journeyHubspotPipeLabel', 'journeyHubspotPipeOptions', 'journeyHubspotPipeName', 'journeyStartFields', 'journeyStartLines', 'journeyStartChooserHtml', 'journeyStartFieldOptions', 'journeyStartState', 'journeyStartShown', 'journeyStartConfig', 'journeyStopGroup', 'journeyStopDetail', 'journeyStopSummaryHtml', 'journeyStopTabsHtml', 'journeyStopHtml', 'openJourneyStart'];
 const F = loadFns('public/js/journey-start.js', NAMES, {
-  state: { currentLang: 'en', pipelines: [], journeyFlows: [], journeyWebhooks: [], journeyManage: false, journeyLimits: { flows: 20, nodes: 60 }, journeyFlowId: null, journeyDealFields: [], journeyContactFields: [] },
+  state: { currentLang: 'en', pipelines: [], journeyFlows: [], journeyWebhooks: [], journeyManage: false, journeyLimits: { flows: 20, nodes: 60 }, journeyFlowId: null, journeyDealFields: [], journeyContactFields: [], journeyHubspot: [] },
   extra, expose: ['__reset', '__fill', '__list', '__opt', '__page', '__state'],
 });
 
@@ -81,10 +82,11 @@ const BASE = { trigger: null, webhook_ids: null, stage_id: null, stop_stage_ids:
 const startBox = (config = {}) => ({ id: 20, kind: 'start', title: '', body: '', wait_minutes: 0, config: { ...BASE, ...config }, next_id: null });
 const FLOW = { id: 10, name: 'Nurture', active: false, nodes: [startBox()] };
 const OTHER = { id: 11, name: 'After the viewing', active: true, nodes: [{ ...startBox({ trigger: 'manual' }), id: 21 }] };
-function fill({ manage = true, lang = 'en', flows = [FLOW, OTHER], shown = 10, list = [SALES, RENT], hooks = HOOKS, deal = DEAL_FIELDS, contact = CONTACT_FIELDS, answers = {} } = {}) {
+const HUBSPOT = [{ id: 4, name: 'Sales DE' }, { id: 6, name: 'Partner <Nord>' }];
+function fill({ manage = true, lang = 'en', flows = [FLOW, OTHER], shown = 10, list = [SALES, RENT], hooks = HOOKS, deal = DEAL_FIELDS, contact = CONTACT_FIELDS, hubspot = HUBSPOT, answers = {} } = {}) {
   F.__reset(answers);
   F.__set('currentLang', lang); F.__set('pipelines', list); F.__set('journeyFlows', flows); F.__set('journeyWebhooks', hooks); F.__set('journeyManage', manage); F.__set('journeyFlowId', shown);
-  F.__set('journeyDealFields', deal); F.__set('journeyContactFields', contact);
+  F.__set('journeyDealFields', deal); F.__set('journeyContactFields', contact); F.__set('journeyHubspot', hubspot);
 }
 const lines = config => F.journeyStartLines(startBox(config));
 const modal = () => F.__page().log.filter(c => c[0] === 'modal').map(c => c[1]).at(-1);
@@ -104,7 +106,7 @@ function open(config, state = {}) {
 }
 // every start with settings that are complete, as the server saves them (without the zone, which the server stamps)
 const EVERY = { lead: { webhook_ids: [5] }, deal_manual: {}, deal_import: {}, deal_new: {}, stage: { stage_id: 31 }, stage_left: { stage_id: 32 }, assigned: {}, urgency: { min_urgency: 3 },
-  deal_field: { field_key: 'finanzierung', value: 'ja' }, manual: {}, contact_field: { field_key: 'kundenstatus' }, contact_assigned: {}, document: { doc_type: 'vertrag' }, call_result: { result: 'not_reached' }, call_inbound: {},
+  deal_field: { field_key: 'finanzierung', value: 'ja' }, hubspot_deal: { connection_id: 4, how: 'linked', hs_pipeline: 'default' }, hubspot_stage: { connection_id: 4, hs_pipeline: 'default' }, hubspot_note: { connection_id: 4 }, manual: {}, contact_field: { field_key: 'kundenstatus' }, contact_assigned: {}, document: { doc_type: 'vertrag' }, call_result: { result: 'not_reached' }, call_inbound: {},
   meeting_booked: {}, meeting_moved: {}, meeting_cancelled: {}, meeting_before: { hours: 24 }, meeting_after: { hours: 2 }, notetaker: {}, task_done: {}, task_overdue: {}, stage_days: { stage_id: 31, days: 3 },
   quiet_days: { days: 14 }, date_field: { field_key: 'einzug', offset_days: -7, at: '08:30' }, schedule: { stage_id: 41, weekdays: [1, 3], at: '09:00' }, opt_out: {}, onboarding_done: {}, flow_done: { flow_id: 11 } };
 
@@ -293,7 +295,7 @@ describe('the window\'s values and what is sent', () => {
   test('a saved start as the window holds it: text in every field, the offset split into when and how many', () => {
     fill();
     assert.deepEqual(F.journeyStartState({ ...BASE }), { trigger: '', from: 'all', webhooks: [], stage: '', urgency: '', field: '', value: '', doc: '', result: '', hours: '', days: '', when: 'on', offset: '', at: '09:00', weekdays: [],
-      flow: '', pipeline: '', ends: [], arrive: [], leave: [], endurgency: '', endfield: '', endvalue: '', endcfield: '', endcvalue: '', enddoc: '', endresults: [], enddays: '', endflow: '' });
+      flow: '', hubspot: '', pipeline: '', hspipe: '', how: 'both', ends: [], arrive: [], leave: [], endurgency: '', endfield: '', endvalue: '', endcfield: '', endcvalue: '', enddoc: '', endresults: [], enddays: '', endflow: '' });
     const s = F.journeyStartState({ ...BASE, trigger: 'date_field', field_key: 'einzug', offset_days: -7, at: '08:30', pipeline_id: 3, stop_stage_ids: [32] });
     assert.deepEqual([s.trigger, s.field, s.when, s.offset, s.at, s.pipeline, s.ends, s.arrive], ['date_field', 'einzug', 'before', '7', '08:30', '3', ['arrive'], [32]]);
     assert.deepEqual(F.journeyStartState({ ...BASE, trigger: 'lead', webhook_ids: [6, 5] }).webhooks, [5, 6]);
@@ -969,7 +971,7 @@ describe('where a workflow ends', () => {
     assert.match(fields.endsum.innerHTML, /<b>The urgency reaches a level<\/b><span>at least &quot;Very urgent&quot;<\/span>/);
     const fn = sliceFn(js, 'openJourneyStart', 'journey-start.js');
     assert.match(fn, /on\(w\.m\.el, 'input', '\.jt-rule-set input', syncEnds\);/);
-    assert.match(fn, /show\('w-flow', uses\.includes\('flow_id'\)\); show\('w-pipeline', !!trigger\); show\('w-stop', !!trigger\);\s+syncEnds\(\);\s+\};/, 'whatever redraws the start redraws where it ends');
+    assert.match(fn, /show\('w-flow', uses\.includes\('flow_id'\)\); show\('w-hubspot', uses\.includes\('connection_id'\)\); show\('w-pipeline', !!trigger\); show\('w-stop', !!trigger\);[\s\S]{0,700}?show\('w-how', uses\.includes\('how'\)\);\s+syncEnds\(\);\s+\};/, 'whatever redraws the start redraws where it ends');
   });
   test('the cross of a row switches its rule off — what was set in its card stays there, and is not sent', async () => {
     fill({ flows: [{ ...FLOW, nodes: [startBox({ trigger: 'manual', stop_stage_ids: [32], stop_on: ['max_days', 'meeting'], stop_set: { max_days: { days: 30 } } })] }, OTHER], answers: { 'put /api/journey/nodes/20': { flow: FLOW } } });
@@ -1117,11 +1119,22 @@ describe('where a workflow ends', () => {
 });
 
 describe('the fields a start chooses from', () => {
-  test('read with the page: the deal fields and the contact fields', async () => {
-    fill({ deal: [], contact: [], answers: { 'get /api/deal-fields': DEAL_FIELDS, 'get /api/fields': CONTACT_FIELDS } });
+  test('read with the page: the deal fields, the contact fields and the HubSpot accounts', async () => {
+    fill({ deal: [], contact: [], hubspot: [], answers: { 'get /api/deal-fields': DEAL_FIELDS, 'get /api/fields': CONTACT_FIELDS, 'get /api/integrations/hubspot': { connections: [{ id: 4, name: 'Sales DE', can: {}, deals: 3 }, { id: '6', name: 'Partner' }], can_manage: false, max: 5 } } });
     await F.loadJourneyStart();
-    assert.deepEqual(F.__page().log.map(c => c[1]).sort(), ['/api/deal-fields', '/api/fields']);
+    assert.deepEqual(F.__page().log.map(c => c[1]).sort(), ['/api/deal-fields', '/api/fields', '/api/integrations/hubspot']);
     assert.deepEqual([F.__state().journeyDealFields.length, F.__state().journeyContactFields.length], [3, 1]);
+    assert.deepEqual(F.__state().journeyHubspot, [{ id: 4, name: 'Sales DE', pipes: [] }, { id: 6, name: 'Partner', pipes: [] }], 'only what a list needs: the id as a number, the name, the connected pipelines (none here)');
+  });
+  test('the HubSpot accounts cannot be read (an older server, a refusal): none — and the fields are still there', async () => {
+    for (const answer of [undefined, null, { error: 'x' }, { connections: 'no' }, { connections: [null, { id: 'x', name: 'A' }, { id: 0 }, { id: 7 }] }]) {
+      fill({ deal: [], contact: [], answers: { 'get /api/deal-fields': DEAL_FIELDS, 'get /api/fields': CONTACT_FIELDS, 'get /api/integrations/hubspot': answer } });
+      await F.loadJourneyStart();
+      assert.deepEqual(F.__state().journeyHubspot, answer && Array.isArray(answer.connections) ? [{ id: 7, name: 'HubSpot', pipes: [] }] : [], JSON.stringify(answer));
+      assert.equal(F.__state().journeyDealFields.length, 3);
+    }
+    F.resetJourneyStart();
+    assert.deepEqual(F.__state().journeyHubspot, []);
   });
   test('an error, or a request that never arrived, leaves none — and the page still loads', async () => {
     fill({ answers: { 'get /api/deal-fields': { error: 'x' }, 'get /api/fields': undefined } });
@@ -1235,5 +1248,174 @@ describe('a contact field as the start: also what every contact has', () => {
     assert.ok(lines({ trigger: 'contact_field', field_key: 'name' }).includes('Field: Rufname'));
     assert.ok(lines({ trigger: 'contact_field', base: 'name' }).includes('Field: Name'));
     assert.ok(lines({ trigger: 'contact_field', base: 'birthday' }).some(l => l === 'Field: ' + dict.en.jt_l_field_gone), 'a detail nobody knows is said to be gone');
+  });
+});
+
+// "A deal arrives from HubSpot" (HUBSPOT_CHANGES Part 4): the deals the HubSpot sync created here start a workflow —
+// those of any HubSpot account of the workspace, or of the one that is chosen by the name the workspace gave it.
+describe('a deal arrives from HubSpot: which account', () => {
+  const press = (what, ...args) => F.__page().handlers[what](...args);
+  const hiddenParts = () => Object.entries(F.__page().fields).filter(([k, f]) => k.startsWith('w-') && f.hidden === false).map(([k]) => k.slice(2)).sort();
+  test('a start of the deals, with the account as its one setting — as the server has it', () => {
+    assert.deepEqual(TRIGGERS.hubspot_deal, { cat: 'deals', uses: ['connection_id', 'how', 'hs_pipeline'], title: 'jt_t_hubspot_deal', hint: 'jt_h_hubspot_deal' });
+    assert.deepEqual(server.TRIGGERS.hubspot_deal, { cat: 'deals', uses: ['connection_id', 'how', 'hs_pipeline'] });
+    assert.deepEqual(Object.keys(TRIGGERS).filter(k => TRIGGERS[k].cat === 'deals').slice(-4), ['hubspot_deal', 'hubspot_stage', 'hubspot_note', 'manual'], 'the three HubSpot starts before "only by hand", the last of the deals');
+    for (const lang of ['en', 'de']) for (const k of ['jt_t_hubspot_deal', 'jt_h_hubspot_deal', 'jt_f_hubspot', 'jt_opt_hubspot_any', 'jt_hubspot_hint', 'jt_hubspot_none', 'jt_l_hubspot', 'jt_l_hubspot_gone', 'jr_err_hubspot']) assert.equal(typeof dict[lang][k], 'string', `${lang}.${k}`);
+    for (const k of Object.keys(dict.de).filter(k => /hubspot/.test(k) && /^(jt_|jr_|jb_)/.test(k))) assert.doesNotMatch(dict.de[k], /\b(du|dein|deine|Sie|Ihre?)\b/, k);
+  });
+  test('the list: "Any HubSpot account" first, then the accounts by their names — a name is text', () => {
+    fill();
+    assert.equal(F.journeyHubspotOptions('', 'jt_opt_hubspot_any'), '<option value="" selected>Any HubSpot account</option><option value="4">Sales DE</option><option value="6">Partner &lt;Nord&gt;</option>');
+    assert.equal(F.journeyHubspotOptions('6', 'jt_opt_hubspot_any'), '<option value="">Any HubSpot account</option><option value="4">Sales DE</option><option value="6" selected>Partner &lt;Nord&gt;</option>');
+    fill({ hubspot: [], lang: 'de' });
+    assert.equal(F.journeyHubspotOptions('', 'jt_opt_hubspot_any'), '<option value="" selected>Jedes HubSpot-Konto</option>');
+  });
+  test('the start box says which: the account\'s name, any, or that it is gone', () => {
+    fill();
+    assert.deepEqual(lines({ trigger: 'hubspot_deal' }).slice(0, 2), ['A deal arrives from HubSpot', 'Any HubSpot account']);
+    assert.deepEqual(lines({ trigger: 'hubspot_deal', connection_id: 4 }).slice(0, 2), ['A deal arrives from HubSpot', 'HubSpot account: Sales DE']);
+    assert.deepEqual(lines({ trigger: 'hubspot_deal', connection_id: 99 })[1], 'HubSpot account: a HubSpot account that no longer exists');
+    assert.equal(lines({ trigger: 'deal_new', connection_id: 4 }).some(l => /HubSpot/.test(l)), false, 'only this start has an account');
+    fill({ lang: 'de' });
+    assert.deepEqual(lines({ trigger: 'hubspot_deal', connection_id: 4 }).slice(0, 2), ['Ein Deal kommt aus HubSpot', 'HubSpot-Konto: Sales DE']);
+  });
+  test('chosen, the account is sent by its id as a number; "any" sends none — and the server saves exactly that', () => {
+    fill();
+    const one = F.journeyStartConfig(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'hubspot_deal', connection_id: 6 }), 10));
+    assert.equal(one.error, undefined); assert.equal(one.config.connection_id, 6);
+    assert.deepEqual(server.checkStart(one.config).config, { ...BASE, trigger: 'hubspot_deal', connection_id: 6, how: 'made' }, 'a start saved before Part 5 counted the deals made here: so it stays');
+    const any = F.journeyStartConfig(F.journeyStartState({ ...BASE, trigger: 'hubspot_deal' }));
+    assert.equal('connection_id' in any.config, false);
+    assert.deepEqual(server.checkStart(any.config).config, { ...BASE, trigger: 'hubspot_deal', how: 'made' });
+    const other = F.journeyStartConfig(F.journeyStartState({ ...BASE, trigger: 'deal_new', connection_id: 6 }));
+    assert.equal('connection_id' in other.config, false, 'another start sends no account');
+  });
+  // An account disconnected since stays the chosen line, said to be gone: opening the window must not turn "only that
+  // account" into "any account" by itself (saved so, the start would take in every HubSpot account's deals). Saved
+  // as it is, the server refuses it ('hubspot') and the person chooses.
+  test('an account that is gone since stays what the window opens with, said to be gone — never turned into "any" by itself', () => {
+    fill();
+    assert.equal(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'hubspot_deal', connection_id: 4 }), 10).hubspot, '4');
+    assert.equal(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'hubspot_deal', connection_id: 99 }), 10).hubspot, '99');
+    assert.equal(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'hubspot_deal' }), 10).hubspot, '', 'any account');
+    F.__set('journeyHubspot', [{ id: 4, name: 'Sales DE' }]);
+    assert.equal(F.journeyHubspotOptions('99', 'jt_opt_hubspot_any'), '<option value="">Any HubSpot account</option><option value="4">Sales DE</option><option value="99" selected>a HubSpot account that no longer exists</option>');
+    assert.equal(F.journeyHubspotOptions('4', 'jt_opt_hubspot_any'), '<option value="">Any HubSpot account</option><option value="4" selected>Sales DE</option>', 'one that is there: no line for a gone one');
+    assert.equal(F.journeyHubspotOptions('', 'jt_opt_hubspot_any'), '<option value="" selected>Any HubSpot account</option><option value="4">Sales DE</option>');
+  });
+  test('the window: the account list shows for this start only, and is put away with the other settings under another category', () => {
+    open({ trigger: 'hubspot_deal', connection_id: 6 });
+    const body = modal().body;
+    assert.match(body, /<div class="field" id="jr-abc1234-w-hubspot"><label class="label" for="jr-abc1234-hubspot">HubSpot account<\/label><select class="select" id="jr-abc1234-hubspot"><option value="">Any HubSpot account<\/option><option value="4">Sales DE<\/option><option value="6" selected>Partner &lt;Nord&gt;<\/option><\/select><p class="help">The accounts connected under Integrations → HubSpot, by the names given there\.<\/p><\/div>/);
+    assert.deepEqual(hiddenParts(), ['how', 'hspipe', 'hubspot', 'pipeline', 'stop'], 'with an account chosen: its pipelines too (Part 5)');
+    press('click [data-jt-cat]', {}, { dataset: { jtCat: 'contacts' } });
+    assert.deepEqual(hiddenParts(), ['pipeline', 'stop']);
+    press('click [data-jt-cat]', {}, { dataset: { jtCat: 'deals' } });
+    assert.deepEqual(hiddenParts(), ['how', 'hspipe', 'hubspot', 'pipeline', 'stop']);
+    press('click [data-jt-trig]', {}, { dataset: { jtTrig: 'deal_new' } });
+    assert.deepEqual(hiddenParts(), ['pipeline', 'stop']);
+  });
+  test('no HubSpot account connected yet: the list has "any" alone, and the line under it says where to connect one', () => {
+    open({ trigger: 'hubspot_deal' }, { hubspot: [] });
+    assert.match(modal().body, /<select class="select" id="jr-abc1234-hubspot"><option value="" selected>Any HubSpot account<\/option><\/select><p class="help">No HubSpot account is connected yet \(Integrations → HubSpot\)\./);
+  });
+  test('the server refusing the account is said in the page\'s words', () => {
+    assert.match(page, /hubspot: 'jr_err_hubspot'/);
+    assert.equal(dict.en.jr_err_hubspot, 'This HubSpot account is no longer connected.');
+  });
+});
+
+// HUBSPOT_CHANGES Part 5 (CUSTOMER_JOURNEY_CHANGES Part 32): "a deal arrives from HubSpot" says what counts (created
+// here / linked to a deal here / either; a start saved without it counted the deals created here, a new one is offered
+// either), every HubSpot start may name one HubSpot pipeline of its account ("HubSpot pipeline → the pipeline here"),
+// and two new starts: HubSpot changes a deal's stage, a note arrives from HubSpot.
+describe('HubSpot in workflows: what counts, a pipeline, stage changes and notes (Part 5)', () => {
+  const press = (what, ...args) => F.__page().handlers[what](...args);
+  const hiddenParts = () => Object.entries(F.__page().fields).filter(([k, f]) => k.startsWith('w-') && f.hidden === false).map(([k]) => k.slice(2)).sort();
+  const HUB = [{ id: 4, name: 'Sales DE', pipes: [{ id: 'default', label: 'Sales Pipeline', ours: 3 }, { id: '777', label: 'Bestand <alt>', ours: 99 }] }, { id: 6, name: 'Partner', pipes: [] }];
+  test('read with the page: each account\'s connected pipelines, named as HubSpot names them, with the pipeline here they lead to', async () => {
+    fill({ hubspot: [], answers: { 'get /api/deal-fields': DEAL_FIELDS, 'get /api/fields': CONTACT_FIELDS, 'get /api/integrations/hubspot': { connections: [
+      { id: 4, name: 'Sales DE', settings: { pipeline_map: { default: { pipeline_id: 3, create: true }, '777': { pipeline_id: 4, create: false }, 'bad id!': { pipeline_id: 3 } } }, options: { pipelines: [{ id: 'default', label: 'Sales Pipeline', stages: [] }] } },
+      { id: 6, name: 'Partner', settings: { pipeline_map: null } }, { id: 7, name: 'Old', settings: { pipeline_map: { x: 'no' } } }] } } });
+    await F.loadJourneyStart();
+    assert.deepEqual(F.__state().journeyHubspot, [
+      { id: 4, name: 'Sales DE', pipes: [{ id: 'default', label: 'Sales Pipeline', ours: 3 }, { id: '777', label: '777', ours: 4 }] },
+      { id: 6, name: 'Partner', pipes: [] }, { id: 7, name: 'Old', pipes: [{ id: 'x', label: 'x', ours: null }] }], 'a HubSpot pipeline the account no longer names is said by its id; an id that is none is left out');
+  });
+  test('three HubSpot starts among the deals; the window\'s list is the server\'s', () => {
+    assert.deepEqual(Object.keys(TRIGGERS).filter(k => /^hubspot_/.test(k)), ['hubspot_deal', 'hubspot_stage', 'hubspot_note']);
+    for (const k of ['hubspot_stage', 'hubspot_note']) assert.deepEqual({ cat: TRIGGERS[k].cat, uses: TRIGGERS[k].uses }, server.TRIGGERS[k], k);
+    assert.deepEqual(Object.keys(constOf('JOURNEY_HOW_KEYS')), server.HUBSPOT_HOW);
+    fill();
+    const cards = F.journeyStartChooserHtml('deals', '');
+    assert.match(cards, /data-jt-trig="hubspot_stage" aria-checked="false"><b>HubSpot changes a deal&#39;s stage<\/b>|data-jt-trig="hubspot_stage" aria-checked="false"><b>HubSpot changes a deal's stage<\/b>/);
+    assert.match(cards, /data-jt-trig="hubspot_note" aria-checked="false"><b>A note arrives from HubSpot<\/b>/);
+  });
+  test('what counts: a start saved before counted the deals created here; a new one is offered "created or linked"', () => {
+    fill();
+    assert.equal(F.journeyStartState({ ...BASE, trigger: 'hubspot_deal' }).how, 'made');
+    assert.equal(F.journeyStartState({ ...BASE, trigger: 'hubspot_deal', how: 'linked' }).how, 'linked');
+    assert.equal(F.journeyStartState({ ...BASE }).how, 'both', 'a start that is not chosen yet');
+    for (const how of ['made', 'linked', 'both']) {
+      const sent = F.journeyStartConfig(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'hubspot_deal', how }), 10));
+      assert.equal(sent.config.how, how);
+      assert.equal(server.checkStart(sent.config).config.how, how);
+    }
+    assert.equal('how' in F.journeyStartConfig(F.journeyStartState({ ...BASE, trigger: 'hubspot_stage', how: 'linked' })).config, false, 'only this start has it');
+  });
+  test('the box says what counts and which pipeline — "HubSpot pipeline → here", any, or gone', () => {
+    fill({ hubspot: HUB });
+    assert.deepEqual(lines({ trigger: 'hubspot_deal', connection_id: 4, hs_pipeline: 'default', how: 'linked' }).slice(0, 4), ['A deal arrives from HubSpot', 'HubSpot account: Sales DE', 'HubSpot pipeline: Sales Pipeline → Sales', 'Counts: Linked to a deal here']);
+    assert.deepEqual(lines({ trigger: 'hubspot_deal' }).slice(0, 3), ['A deal arrives from HubSpot', 'Any HubSpot account', 'Counts: Created here'], 'no account: no pipeline line; saved without "how": created here');
+    assert.equal(lines({ trigger: 'hubspot_stage', connection_id: 4 })[2], 'Any pipeline');
+    assert.equal(lines({ trigger: 'hubspot_note', connection_id: 4, hs_pipeline: '777' })[2], 'HubSpot pipeline: Bestand <alt> → a pipeline that no longer exists');
+    assert.equal(lines({ trigger: 'hubspot_note', connection_id: 4, hs_pipeline: 'old' })[2], 'HubSpot pipeline: a HubSpot pipeline that is no longer connected');
+    assert.equal(lines({ trigger: 'hubspot_stage', connection_id: 4 }).some(l => /^Counts/.test(l)), false);
+    fill({ hubspot: HUB, lang: 'de' });
+    assert.deepEqual(lines({ trigger: 'hubspot_deal', connection_id: 4, hs_pipeline: 'default', how: 'both' }).slice(0, 4), ['Ein Deal kommt aus HubSpot', 'HubSpot-Konto: Sales DE', 'HubSpot-Pipeline: Sales Pipeline → Sales', 'Zählt: Angelegt oder verknüpft']);
+  });
+  test('the window: "Counts" for "a deal arrives from HubSpot"; the pipeline list only once an account is chosen, filled with its pipelines', () => {
+    open({ trigger: 'hubspot_deal', how: 'linked' }, { hubspot: HUB });
+    const body = modal().body;
+    assert.match(body, /<div class="field" id="jr-abc1234-w-how"><label class="label" for="jr-abc1234-how">Counts<\/label><select class="select" id="jr-abc1234-how"><option value="made">Created here<\/option><option value="linked" selected>Linked to a deal here<\/option><option value="both">Created or linked<\/option><\/select><p class="help">Created: the HubSpot sync made the deal here\./);
+    assert.match(body, /<div class="field" id="jr-abc1234-w-hspipe"><label class="label" for="jr-abc1234-hspipe">HubSpot pipeline<\/label><select class="select" id="jr-abc1234-hspipe"><option value="" selected>Any pipeline<\/option><\/select>/, 'no account yet: no pipelines');
+    assert.deepEqual(hiddenParts(), ['how', 'hubspot', 'pipeline', 'stop']);
+    F.__fill({ hubspot: '4' }); press('change select');
+    assert.deepEqual(hiddenParts(), ['how', 'hspipe', 'hubspot', 'pipeline', 'stop']);
+    assert.equal(F.__page().fields.hspipe.innerHTML, '<option value="" selected>Any pipeline</option><option value="default">Sales Pipeline → Sales</option><option value="777">Bestand &lt;alt&gt; → a pipeline that no longer exists</option>');
+    F.__fill({ hspipe: '777', hubspot: '6' }); press('change select');
+    assert.equal(F.__page().fields.hspipe.value, '', 'another account: the pipeline chosen before is let go');
+    press('click [data-jt-trig]', {}, { dataset: { jtTrig: 'hubspot_stage' } });
+    assert.deepEqual(hiddenParts(), ['hspipe', 'hubspot', 'pipeline', 'stop'], 'the stage start: account and pipeline, no "Counts"');
+    press('click [data-jt-trig]', {}, { dataset: { jtTrig: 'deal_new' } });
+    assert.deepEqual(hiddenParts(), ['pipeline', 'stop']);
+  });
+  test('saved: the pipeline goes with its account; no account sends none — and the server keeps exactly that, for all three starts', () => {
+    fill({ hubspot: HUB });
+    for (const trigger of ['hubspot_deal', 'hubspot_stage', 'hubspot_note']) {
+      const one = F.journeyStartConfig(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger, connection_id: 4, hs_pipeline: 'default', how: 'both' }), 10));
+      assert.equal(one.config.hs_pipeline, 'default');
+      assert.deepEqual(server.checkStart(one.config).config, { ...BASE, trigger, connection_id: 4, hs_pipeline: 'default', ...(trigger === 'hubspot_deal' ? { how: 'both' } : {}) });
+      const s = F.journeyStartShown(F.journeyStartState({ ...BASE, trigger, connection_id: 4, hs_pipeline: 'default' }), 10);
+      const noAccount = F.journeyStartConfig({ ...s, hubspot: '' });
+      assert.equal('hs_pipeline' in noAccount.config, false, `${trigger}: a pipeline without its account is not sent`);
+      assert.equal(noAccount.config.connection_id, undefined);
+    }
+  });
+  test('opened again: a pipeline no longer connected stays the chosen line, said to be gone — never turned into "any" by itself', () => {
+    fill({ hubspot: HUB });
+    assert.equal(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'hubspot_note', connection_id: 4, hs_pipeline: 'old' }), 10).hspipe, 'old');
+    assert.equal(F.journeyHubspotPipeOptions('4', 'old'), '<option value="">Any pipeline</option><option value="default">Sales Pipeline → Sales</option><option value="777">Bestand &lt;alt&gt; → a pipeline that no longer exists</option><option value="old" selected>a HubSpot pipeline that is no longer connected</option>');
+    assert.equal(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'hubspot_note', hs_pipeline: 'default' }), 10).hspipe, '', 'without an account it cannot be');
+    assert.equal(F.journeyStartShown(F.journeyStartState({ ...BASE, trigger: 'hubspot_note', connection_id: 4, hs_pipeline: 'a b' }), 10).hspipe, '', 'an id that is none');
+    assert.equal(F.journeyHubspotPipeOptions('99', ''), '<option value="" selected>Any pipeline</option>', 'an account that is gone has no pipelines to offer');
+  });
+  test('every word of it is in both languages; German without du / Sie', () => {
+    for (const k of ['jt_t_hubspot_stage', 'jt_h_hubspot_stage', 'jt_t_hubspot_note', 'jt_h_hubspot_note', 'jt_f_hspipe', 'jt_opt_hspipe_any', 'jt_hspipe_hint', 'jt_hspipe_pair', 'jt_l_hspipe', 'jt_l_hspipe_gone', 'jt_l_hspipe_ours_gone',
+      'jt_f_how', 'jt_how_made', 'jt_how_linked', 'jt_how_both', 'jt_how_hint', 'jt_l_how', 'jt_h_hubspot_deal']) for (const lang of ['en', 'de']) {
+      assert.equal(typeof dict[lang][k], 'string', `${lang}.${k}`);
+      if (lang === 'de') assert.doesNotMatch(dict.de[k], /\b(du|dein|deine|Sie|Ihre?)\b/, k);
+    }
+    assert.match(dict.en.jt_h_hubspot_deal, /linked to a deal that was here/);
   });
 });
